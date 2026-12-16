@@ -554,5 +554,22 @@ cases with the same pinned checkout and locked dependencies.
 native/out/tools/fevm_tools transaction-vectors --bogota-frames "$fixtures/transaction_tests"
 ```
 
-The blockchain tests exercise the chain driver. The additional
-`blockchain_tests_engine` fixtures require an Engine API implementation.
+The same chain driver can also replay the pinned
+`blockchain_tests_engine` inputs offline.
+
+```sh
+native/out/tools/fevm_tools conformance --bogota-frames \
+  --executable native/out/tools/fevm_conformance \
+  --fixtures "$fixtures/blockchain_tests_engine" --out native/out/frame-payloads
+```
+
+The reader reconstructs genesis and each `engine_newPayloadV5` block
+directly from the fixture. It checks the ordered blob references, derives
+the transaction root and block access list hash, and checks the header
+hash. The chain driver then imports the blocks in order. The runner
+compares each verdict and rejection reason, the last block hash and the
+final accounts. Expected errors are used only for comparison.
+
+This covers the frame-only fixtures with empty withdrawals and execution
+requests. The reader rejects other versions and nonempty lists. The replay
+does not exercise JSON-RPC transport, fork choice or payload building.

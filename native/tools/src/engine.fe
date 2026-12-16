@@ -1,0 +1,177 @@
+// Offline engine_newPayloadV5 input for the pinned EIP-8141 fixtures.
+// Derive the header solely from the request. The chain driver validates
+// the block, including its state, receipt and block access list roots.
+use core::{MemBuffer, MemSpan, MemVec, Option}
+use core::hash::{keccak256_word, sha256_word}
+use fevm_chain::Trie
+use fevm_rlp::{Decoder, Encoder}
+use ingot::conformance::{hex_bytes, number}
+use ingot::replay::{finished, put_bytes, put_uint}
+use json::Value
+
+fn fixed(_ out: mut Encoder, _ field: Value, _ width: usize) -> Result<MemBuffer, ()> {
+    let bytes = hex_bytes(field.text())?
+    if bytes.len() != width { return Result::Err(format!("expected ", width, " bytes in Engine header")) }
+    out.bytes(bytes.span())
+    Result::Ok(())
+}
+
+fn block(_ header: own Encoder, _ hash: Value, _ transactions: MemSpan) -> Result<MemBuffer, MemBuffer> {
+    let encoded = finished(header)?
+    let expected = hex_bytes(hash.text())?
+    if expected.len() != 32 || keccak256_word(encoded.span()) != expected.span().read_word(0) {
+        return Result::Err(format!("Engine block hash mismatch for ", hash.text()))
+    }
+    var out = Encoder::new()
+    let start = out.begin()
+    out.raw(encoded.span())
+    out.raw(transactions)
+    // Empty ommers and withdrawals.
+    let empty_list = out.begin()
+    out.end(empty_list)
+    let empty_list = out.begin()
+    out.end(empty_list)
+    out.end(start)
+    finished(out)
+}
+
+pub fn genesis(_ h: Value) -> Result<MemBuffer, MemBuffer> {
+    var rlp = Encoder::new()
+    let start = rlp.begin()
+    fixed(mut rlp, h["parentHash"], 32)?
+    fixed(mut rlp, h["uncleHash"], 32)?
+    fixed(mut rlp, h["coinbase"], 20)?
+    fixed(mut rlp, h["stateRoot"], 32)?
+    fixed(mut rlp, h["transactionsTrie"], 32)?
+    fixed(mut rlp, h["receiptTrie"], 32)?
+    fixed(mut rlp, h["bloom"], 256)?
+    put_uint(mut rlp, h["difficulty"])?
+    put_uint(mut rlp, h["number"])?
+    put_uint(mut rlp, h["gasLimit"])?
+    put_uint(mut rlp, h["gasUsed"])?
+    put_uint(mut rlp, h["timestamp"])?
+    put_bytes(mut rlp, h["extraData"])?
+    fixed(mut rlp, h["mixHash"], 32)?
+    fixed(mut rlp, h["nonce"], 8)?
+    put_uint(mut rlp, h["baseFeePerGas"])?
+    fixed(mut rlp, h["withdrawalsRoot"], 32)?
+    put_uint(mut rlp, h["blobGasUsed"])?
+    put_uint(mut rlp, h["excessBlobGas"])?
+    fixed(mut rlp, h["parentBeaconBlockRoot"], 32)?
+    fixed(mut rlp, h["requestsHash"], 32)?
+    fixed(mut rlp, h["blockAccessListHash"], 32)?
+    put_uint(mut rlp, h["slotNumber"])?
+    rlp.end(start)
+    var empty = MemBuffer::empty()
+    empty.push(0xc0)
+    block(rlp, h["hash"], empty.span())
+}
+
+// Extract references without admitting the transaction. Even invalid
+// envelopes are passed intact to the consensus decoder. A network wrapper
+// carries the signed transaction as the first list element.
+fn references(_ raw: MemSpan, _ hashes: mut MemVec<u256>) {
+    if raw[0] != 3 && raw[0] != 6 { return }
+    let offset: usize = if raw[0] == 3 { 10 } else { 6 }
+    let span = raw.slice(offset: 1, len: raw.len() - 1)
+    with (span) {
+        var decoder = Decoder::new()
+        let outer = mut decoder.list()
+        if outer.is_list() {
+            let inner = mut outer.list()
+            read_hashes(mut inner, offset, mut hashes)
+        } else {
+            read_hashes(mut outer, offset, mut hashes)
+        }
+    }
+}
+
+fn read_hashes(_ fields: mut Decoder, _ offset: usize, _ hashes: mut MemVec<u256>) uses (rlp: MemSpan) {
+    for _ in 0..offset { let _ = fields.raw() }
+    let list = mut fields.list()
+    while !list.is_empty() { hashes.push(list.fixed(32)) }
+}
+
+// The pinned tests have no withdrawals or execution requests. Reject
+// unsupported inputs rather than silently treating either list as empty.
+pub fn payload(_ request: Value) -> Result<MemBuffer, MemBuffer> {
+    let params = ref request["params"].items()
+    if request["newPayloadVersion"].text() != "5" || request["forkchoiceUpdatedVersion"].text() != "4" ||
+        params.len() != 4 || request.has("errorCode") {
+        return Result::Err(format!("unsupported Engine fixture version or RPC error"))
+    }
+    let p = ref params[0]
+    if !p["withdrawals"].items().is_empty() || !params[3].items().is_empty() {
+        return Result::Err(format!("nonempty Engine withdrawals or execution requests"))
+    }
+
+    var body = Encoder::new()
+    let start = body.begin()
+    var trie = Trie::new()
+    var hashes: MemVec<u256> = MemVec::new()
+    for ref tx in p["transactions"].items() {
+        let raw = hex_bytes(tx.text())?
+        if raw.len() == 0 { return Result::Err(format!("empty Engine transaction")) }
+        trie.item().raw(raw.span())
+        if raw[0] >= 0xc0 { body.raw(raw.span()) } else { body.bytes(raw.span()) }
+        references(raw.span(), mut hashes)
+    }
+    body.end(start)
+    let transactions = finished(body)?
+    let expected = ref params[1].items()
+    if hashes.len() != expected.len() {
+        return Result::Err(format!("Engine blob hash count mismatch"))
+    }
+    for i in 0..hashes.len() {
+        let bytes = hex_bytes(expected[i].text())?
+        if bytes.len() != 32 || bytes.span().read_word(0) != hashes[i] {
+            return Result::Err(format!("Engine blob hash mismatch at ", i))
+        }
+    }
+    let Option::Some(root) = trie.root() else { return Result::Err(format!("transaction trie allocation failed")) }
+    let Option::Some(withdrawals) = Trie::new().root() else { return Result::Err(format!("withdrawals trie allocation failed")) }
+    let bal = hex_bytes(p["blockAccessList"].text())?
+    var rlp = Encoder::new()
+    let header = rlp.begin()
+    fixed(mut rlp, p["parentHash"], 32)?
+    rlp.fixed(keccak256_word([0xc0 as u8]), len: 32)
+    fixed(mut rlp, p["feeRecipient"], 20)?
+    fixed(mut rlp, p["stateRoot"], 32)?
+    rlp.fixed(root, len: 32)
+    fixed(mut rlp, p["receiptsRoot"], 32)?
+    fixed(mut rlp, p["logsBloom"], 256)?
+    rlp.uint(0)
+    put_uint(mut rlp, p["blockNumber"])?
+    put_uint(mut rlp, p["gasLimit"])?
+    put_uint(mut rlp, p["gasUsed"])?
+    put_uint(mut rlp, p["timestamp"])?
+    put_bytes(mut rlp, p["extraData"])?
+    fixed(mut rlp, p["prevRandao"], 32)?
+    rlp.fixed(0, len: 8)
+    put_uint(mut rlp, p["baseFeePerGas"])?
+    rlp.fixed(withdrawals, len: 32)
+    put_uint(mut rlp, p["blobGasUsed"])?
+    put_uint(mut rlp, p["excessBlobGas"])?
+    fixed(mut rlp, params[2], 32)?
+    rlp.fixed(sha256_word(MemBuffer::empty().span()), len: 32)
+    rlp.fixed(keccak256_word(bal.span()), len: 32)
+    put_uint(mut rlp, p["slotNumber"])?
+    rlp.end(header)
+    block(rlp, p["blockHash"], transactions.span())
+}
+
+#[test]
+fn blob_references_follow_transaction_order() {
+    // Synthetic envelopes with the reference list at field 6 or 10.
+    // The wrapper is passed unchanged to the chain for rejection.
+    let frame = hex_bytes("0x06e8808080808080e1a00100000000000000000000000000000000000000000000000000000000000002".span()).unwrap()
+    let blob = hex_bytes("0x03ef80808080808080808080e1a00100000000000000000000000000000000000000000000000000000000000003808080".span()).unwrap()
+    let wrapped = hex_bytes("0x06eae8808080808080e1a00100000000000000000000000000000000000000000000000000000000000002c0".span()).unwrap()
+    var hashes: MemVec<u256> = MemVec::new()
+    references(frame.span(), mut hashes)
+    references(blob.span(), mut hashes)
+    references(wrapped.span(), mut hashes)
+    let version: u256 = 1 << 248
+    assert!(hashes.len() == 3)
+    assert!(hashes[0] == version + 2 && hashes[1] == version + 3 && hashes[2] == hashes[0])
+}

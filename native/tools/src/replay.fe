@@ -131,18 +131,18 @@ fn put_fixed(_ rlp: mut Encoder, _ value: Value, _ len: usize) -> Result<MemBuff
     Result::Ok(())
 }
 
-fn put_uint(_ rlp: mut Encoder, _ value: Value) -> Result<MemBuffer, ()> {
+pub(ingot) fn put_uint(_ rlp: mut Encoder, _ value: Value) -> Result<MemBuffer, ()> {
     rlp.uint(number(value)?)
     Result::Ok(())
 }
 
-fn put_bytes(_ rlp: mut Encoder, _ value: Value) -> Result<MemBuffer, ()> {
+pub(ingot) fn put_bytes(_ rlp: mut Encoder, _ value: Value) -> Result<MemBuffer, ()> {
     rlp.bytes(hex_bytes(value.text())?.span())
     Result::Ok(())
 }
 
 // The RLP so far, which must be whole.
-fn finished(_ rlp: own Encoder) -> Result<MemBuffer, MemBuffer> {
+pub(ingot) fn finished(_ rlp: own Encoder) -> Result<MemBuffer, MemBuffer> {
     match rlp.finish() {
         Option::Some(bytes) => Result::Ok(bytes),
         Option::None => Result::Err(format!("RLP allocation failed")),

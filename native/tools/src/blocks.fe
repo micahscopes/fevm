@@ -6,6 +6,7 @@ use fevm::{Fork, fork_selection}
 use json::{Value, parse}
 use std::abi::DynString
 use std::process::{Output, Status}
+use ingot::engine
 use ingot::conformance::{
     Account,
     FAILED,
@@ -135,6 +136,8 @@ impl ChainRun {
     }
 }
 
+pub fn is_chain_fixture(_ test: Value) -> bool { test.has("blocks") || test.has("engineNewPayloads") }
+
 // The driver's binary case format for importing the blocks of `test`, whose
 // network has `forks`, and running `run` too: the version, 7, or 8 or 10
 // with a stateless run or one over a store; the chain ID, the genesis fork
@@ -155,13 +158,20 @@ pub fn encode(_ test: Value, _ forks: MemVec<(u64, MemBuffer)>, run: ChainRun, b
         put_fork(mut out, test, forks[index].1, bogota_rules)?
     }
     put_pre(mut out, test["pre"])?
-    let genesis = hex_bytes(test["genesisRLP"].text())?
+    let engine_case = test.has("engineNewPayloads")
+    if engine_case && (test.has("blocks") || !run.is_chain() || bogota_rules.wire_byte() != Fork::BogotaFrames.wire_byte()) {
+        return Result::Err(format!("Engine fixtures require --bogota-frames and the chain driver"))
+    }
+    let genesis = if engine_case { engine::genesis(test["genesisBlockHeader"])? }
+        else { hex_bytes(test["genesisRLP"].text())? }
     put_len(mut out, genesis.len())?
     out.extend_from(genesis.span())
-    let blocks = ref test["blocks"].items()
+    let field = if engine_case { format!("engineNewPayloads") } else { format!("blocks") }
+    let Option::Some(ref list) = test.get(field.span()) else { return Result::Err(format!("missing block list")) }
+    let blocks = ref list.items()
     put_len(mut out, blocks.len())?
     for ref block in blocks {
-        let rlp = hex_bytes(block["rlp"].text())?
+        let rlp = if engine_case { engine::payload(block)? } else { hex_bytes(block["rlp"].text())? }
         put_len(mut out, rlp.len())?
         out.extend_from(rlp.span())
     }
@@ -319,8 +329,12 @@ pub struct ChainExpect { blocks: MemVec<Option<MemBuffer>>, head: u256, state: H
 impl ChainExpect {
     pub fn of(_ test: Value) -> Result<MemBuffer, Self> {
         var blocks: MemVec<Option<MemBuffer>> = MemVec::new()
-        for ref block in test["blocks"].items() {
-            blocks.push(match block.get("expectException") {
+        let engine_case = test.has("engineNewPayloads")
+        let field = if engine_case { format!("engineNewPayloads") } else { format!("blocks") }
+        let reason = if engine_case { format!("validationError") } else { format!("expectException") }
+        let Option::Some(ref list) = test.get(field.span()) else { return Result::Err(format!("missing block list")) }
+        for ref block in list.items() {
+            blocks.push(match block.get(reason.span()) {
                 Option::Some(ref exception) => Option::Some(MemBuffer::from_span(exception.text())),
                 Option::None => Option::None,
             })

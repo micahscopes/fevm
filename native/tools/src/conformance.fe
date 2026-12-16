@@ -881,7 +881,7 @@ fn selected(_ forks: MemVec<Arg>, _ network: MemSpan) -> bool {
 // post entries for it, or for fork 0, a blockchain test if fevm runs its
 // network.
 fn case_count(_ test: Value, fork: usize, _ forks: MemVec<Arg>) -> usize {
-    if test.has("blocks") {
+    if blocks::is_chain_fixture(test) {
         let network = test["network"].text()
         return if fork == 0 && selected(forks, network) && blocks::forks(network).is_some() { 1 } else { 0 }
     }
@@ -1072,7 +1072,7 @@ uses (fs: mut Fs, proc: mut Spawn, clock: Clock, out: mut Stdout)
         while !found && children.len() < jobs {
             if test < doc.members().len() {
                 let fixture = ref doc.members()[test].value
-                let networks = if fixture.has("blocks") { 1 } else { fixture["post"].members().len() }
+                let networks = if blocks::is_chain_fixture(fixture) { 1 } else { fixture["post"].members().len() }
                 if fork == networks {
                     test += 1
                     fork = 0
@@ -1098,7 +1098,7 @@ uses (fs: mut Fs, proc: mut Spawn, clock: Clock, out: mut Stdout)
         if found {
             let member = ref doc.members()[test]
             let line = lines.len()
-            let network = if member.value.has("blocks") { MemBuffer::from_span(member.value["network"].text()) }
+            let network = if blocks::is_chain_fixture(member.value) { MemBuffer::from_span(member.value["network"].text()) }
                 else { MemBuffer::from_span(member.value["post"].members()[fork].key.span()) }
             var case = Case {
                 file: MemBuffer::from_span(file.span()),
@@ -1109,7 +1109,7 @@ uses (fs: mut Fs, proc: mut Spawn, clock: Clock, out: mut Stdout)
             }
             post += 1
             let what = path_case(file, member.key)
-            let (expect, input) = if member.value.has("blocks") {
+            let (expect, input) = if blocks::is_chain_fixture(member.value) {
                 let expect = named(what, blocks::ChainExpect::of(member.value))?
                 let forks = blocks::forks(case.network.span()).unwrap()
                 let input = named(what, blocks::encode(member.value, forks, run: options.run, bogota_rules: options.bogota_rules))?
