@@ -378,7 +378,7 @@ base and supplies a selector through `AmsterdamAt`. A transaction host can pass
 its own composition to `Evm::validate_with_rules` or `Evm::transact_with_rules`.
 
 ```fe
-type FrameRules = With<Eip7906At25ac2920, With<Eip8141At4ac9c0fd, Amsterdam>>
+type FrameRules = With<Eip7906At7188434f, With<Eip8141At4ac9c0fd, Amsterdam>>
 ```
 
 `With` takes the union of enabled switches and resource claims. Two revisions
@@ -420,10 +420,10 @@ following rules restrict approval flags to VERIFY frames and enable transaction
 tracing over either signing format.
 
 ```fe
-use fevm::{Eip7906At25ac2920, Pq40, Pr12845, Pr12907At81110233, With}
+use fevm::{Eip7906At7188434f, Pq40, Pr12845, Pr12907At81110233, With}
 
-type VerifyTracedWide = With<Pr12907At81110233, With<Eip7906At25ac2920, Pq40>>
-type VerifyTracedSsz = With<Pr12907At81110233, With<Eip7906At25ac2920, Pr12845>>
+type VerifyTracedWide = With<Pr12907At81110233, With<Eip7906At7188434f, Pq40>>
+type VerifyTracedSsz = With<Pr12907At81110233, With<Eip7906At7188434f, Pr12845>>
 ```
 
 The `FrameTx::decode`, `encode`, `sig_hash` and `tx_hash` methods select the

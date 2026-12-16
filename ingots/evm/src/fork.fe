@@ -535,13 +535,16 @@ impl Proposal for Eip8298At43032fdb {
 /// Compatibility name for the SETCODEFROM rules at 43032fdb.
 pub type Eip8298At06f4e92e = Eip8298At43032fdb
 
-/// EIP-7906, Specification, The ASSERT Frame Mode, Transaction Trace Opcode and Event Data Copy Opcode.
-pub struct Eip7906At25ac2920 {}
-impl Proposal for Eip7906At25ac2920 {
+/// EIP-7906 at 7188434f assigns mode 4 to ASSERT and leaves mode 3 for PROOF.
+pub struct Eip7906At7188434f {}
+impl Proposal for Eip7906At7188434f {
     const EIP: u16 = 7906
     const TX_ASSERTIONS: bool = true
     const OPCODES: u256 = (1 << 0xb6) | (1 << 0xb7)
 }
+
+/// Compatibility name for the existing mode-4 implementation.
+pub type Eip7906At25ac2920 = Eip7906At7188434f
 
 /// EIP-8250, Constants, Transaction Payload, Nonce State and Transaction Introspection.
 pub struct Eip8250At247fb3ff {}
@@ -663,7 +666,7 @@ pub type BogotaProvisional =
     With<Eip7851At3e077bf4,
     With<Eip8151At78597b80,
     With<Eip8483At05c188b0,
-    With<Eip7906At25ac2920,
+    With<Eip7906At7188434f,
     With<Eip8250At247fb3ff,
     With<Eip4758At3dd83967,
     With<Eip8253At0cc66cb8,

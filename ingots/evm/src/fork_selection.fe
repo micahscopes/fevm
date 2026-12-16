@@ -1,6 +1,6 @@
 use core::{MemBuffer, MemSpan, Option}
 use ingot::fork::{
-    Eip4758At3dd83967, Eip7851At3e077bf4, Eip7906At25ac2920, Eip8141At4ac9c0fd,
+    Eip4758At3dd83967, Eip7851At3e077bf4, Eip7906At7188434f, Eip8141At4ac9c0fd,
     Eip8151At78597b80, Eip8250At247fb3ff, Eip8253At0cc66cb8, Eip8272At5e32ce9a,
     Eip8298At43032fdb, Eip8483At05c188b0, Fork, Pr12845At03f379c3, Pr12907At81110233, Pr12930AtF052d78b, Pr12931At3930777c, Pr12932AtEe55b436, Proposal,
 }
@@ -15,7 +15,7 @@ const fn proposal<P: Proposal>() -> ProposalInfo {
 
 // The known revisions, in EIP number order for printing sets.
 const PROPOSALS: [ProposalInfo; 15] = [
-    proposal<Eip4758At3dd83967>(), proposal<Eip7851At3e077bf4>(), proposal<Eip7906At25ac2920>(),
+    proposal<Eip4758At3dd83967>(), proposal<Eip7851At3e077bf4>(), proposal<Eip7906At7188434f>(),
     proposal<Eip8141At4ac9c0fd>(), proposal<Eip8151At78597b80>(), proposal<Eip8250At247fb3ff>(),
     proposal<Eip8253At0cc66cb8>(), proposal<Eip8272At5e32ce9a>(), proposal<Eip8298At43032fdb>(),
     proposal<Eip8483At05c188b0>(), proposal<Pr12845At03f379c3>(), proposal<Pr12907At81110233>(), proposal<Pr12930AtF052d78b>(),

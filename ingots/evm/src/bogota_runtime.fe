@@ -17,7 +17,7 @@ use keccak::Keccak256
 use ingot::address::create_address
 use ingot::block::Block
 use ingot::evm::Evm
-use ingot::fork::{Amsterdam, Eip8151AtAa898f9d, Eip7906At25ac2920, Pr12845, Pr12907At81110233, With}
+use ingot::fork::{Amsterdam, Eip8151AtAa898f9d, Eip7906At7188434f, Pr12845, Pr12907At81110233, With}
 use ingot::fork::{BogotaEip8298, Fork, HegotaDevnet0, Pq40, Pr12907, Pr12930, Rules}
 use ingot::frame::{
     FRAME_MODE_DEFAULT,
@@ -1126,8 +1126,8 @@ fn frame_activation_pr12907_approval_scope_requires_verify() {
     core::assert(ingot::frame::validate_frame_tx<Pr12907>(ctx.tx, chain_id: 1, config).is_ok())
 }
 
-type VerifyTracedWide = With<Pr12907At81110233, With<Eip7906At25ac2920, Pq40>>
-type VerifyTracedSsz = With<Pr12907At81110233, With<Eip7906At25ac2920, Pr12845>>
+type VerifyTracedWide = With<Pr12907At81110233, With<Eip7906At7188434f, Pq40>>
+type VerifyTracedSsz = With<Pr12907At81110233, With<Eip7906At7188434f, Pr12845>>
 
 #[test]
 fn frame_activation_approval_composes_with_trace_and_signing() {
@@ -1147,6 +1147,19 @@ fn frame_activation_approval_composes_with_trace_and_signing() {
     tx.frames[0].mode = FRAME_MODE_VERIFY
     core::assert(ingot::frame::validate_frame_tx<VerifyTracedWide>(tx, chain_id: 1, config).is_ok())
     core::assert(ingot::frame::validate_frame_tx<VerifyTracedSsz>(tx, chain_id: 1, config).is_ok())
+    // Check wire numbers independently of the implementation's mode constants.
+    core::assert(tx.frames.try_push(TxFrame {
+        mode: 4, flags: 0, target: Option::Some(0x2222),
+        execution_limit: 50_000, state_limit: 0, value: 0, data: MemBuffer::empty(),
+    }).is_ok())
+    core::assert(ingot::frame::validate_frame_tx<Pq40>(tx, chain_id: 1, config).is_err())
+    core::assert(ingot::frame::validate_frame_tx<Pr12845>(tx, chain_id: 1, config).is_err())
+    core::assert(ingot::frame::validate_frame_tx<VerifyTracedWide>(tx, chain_id: 1, config).is_ok())
+    core::assert(ingot::frame::validate_frame_tx<VerifyTracedSsz>(tx, chain_id: 1, config).is_ok())
+    // A PROOF cannot follow the validation prefix.
+    tx.frames[1].mode = 3
+    core::assert(ingot::frame::validate_frame_tx<VerifyTracedWide>(tx, chain_id: 1, config).is_err())
+    core::assert(ingot::frame::validate_frame_tx<VerifyTracedSsz>(tx, chain_id: 1, config).is_err())
 }
 
 #[test]
