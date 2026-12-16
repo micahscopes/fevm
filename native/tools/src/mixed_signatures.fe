@@ -86,15 +86,18 @@ pub fn run(_ path: MemSpan) -> Result<MemBuffer, ()> uses (fs: Fs, out: mut Stdo
     if execute(legacy, Fork::Pr12930, code.span())?.invalid != INVALID_CLAIM {
         return Result::Err(format!("expected an invalid claim without PQ40"))
     }
-    let Result::Ok(var tampered) = FrameTx::decode<Pq40>(raw.span()) else {
-        return Result::Err(format!("could not decode the tampered-signature case"))
+    // Start each rejection case from the unmodified signed envelope.
+    for i in 0..2 {
+        let Result::Ok(var tampered) = FrameTx::decode<Pq40>(raw.span()) else {
+            return Result::Err(format!("could not decode the tampered-signature case"))
+        }
+        let data = mut tampered.frames[i].data
+        let last = data.len() - 1
+        data[last] = data[last] ^ 1
+        if execute(tampered, Fork::Pq40, code.span())?.invalid != INVALID_CLAIM {
+            return Result::Err(format!("tampered proof ", i, " did not fail as an invalid claim"))
+        }
     }
-    let data = mut tampered.frames[1].data
-    let last = data.len() - 1
-    data[last] = data[last] ^ 1
-    if execute(tampered, Fork::Pq40, code.span())?.invalid != INVALID_CLAIM {
-        return Result::Err(format!("tampered leanSPHINCS signature did not fail as an invalid claim"))
-    }
-    println!(path, ": both claims authorized, disabled profile and tampered proof rejected")
+    println!(path, ": both claims authorized, disabled profile and both tampered proofs rejected")
     Result::Ok(())
 }

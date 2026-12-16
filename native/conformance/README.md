@@ -418,8 +418,9 @@ after changing the last message byte or setting bit 160 of the verifier.
 The sender also calls an Fe contract at `0x123457`. Its `run()` entry point
 constructs the secp256k1 claim from the fixture key and the signing hash
 returned by `TXPARAM(8)`. It must return one.
-The command checks that the transaction is rejected with PQ40 disabled
-and when a signature byte is changed.
+The command checks that the transaction is rejected with PQ40 disabled.
+It then flips the last bit of each proof separately and checks that both
+transactions fail with an invalid claim.
 
 The five runtime byte strings in `native/tools/src/mixed_signatures.fe`
 come from the commands below. Run them from the FEVM root with
