@@ -61,3 +61,19 @@ fn composed_pins_preserve_rules() {
     core::assert(addresses[6] == EXPIRY_VERIFIER && addresses[7] == NONCE_MANAGER && addresses[8] == RECENT_ROOT_ADDRESS)
     core::assert(addresses[9] == MAX_U256)
 }
+
+type Selected = ingot::fork::With<ingot::fork::Eip7906At25ac2920,
+    ingot::fork::With<ingot::fork::Eip8298At43032fdb,
+    ingot::fork::With<ingot::fork::Eip8141At4ac9c0fd, ingot::fork::Amsterdam>>>
+
+#[test]
+fn frame_activation_composed_rules_are_checked_at_the_host_entry_point() {
+    let request = ingot::processor::TxRequest::frame(ingot::testing::helpers::make_tx(
+        sender: 0x1234, nonce: 0, frames: core::MemVec::new(), max_fee: 0, max_priority: 0,
+    ))
+    var evm = ingot::evm::Evm::new(ingot::state::WorldState::empty(), ingot::types::Config::amsterdam())
+    var block = ingot::types::default_block_env()
+    block.chainid = 1
+    core::assert(evm.validate(request, block).unwrap() == ingot::status::INVALID_TX_TYPE)
+    core::assert(evm.validate_with_rules<Selected>(request, block).unwrap() == ingot::status::INVALID_FRAME_COUNT)
+}

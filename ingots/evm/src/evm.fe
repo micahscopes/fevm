@@ -1,7 +1,10 @@
 use core::{MemVec, Result}
 use ingot::access::AccessRecorder
 use ingot::changes::BlockChanges
-use ingot::fork::{Amsterdam, BogotaEip8298, BogotaProvisional, Pr12907, Pr12907And12930, Pq40, Pr12845, Pr12930, Fork, HegotaDevnet0, Osaka}
+use ingot::fork::{
+    Amsterdam, BogotaEip8298, BogotaProvisional, Fork, HegotaDevnet0, Osaka, Pq40,
+    Pr12845, Pr12845Keyed, Pq40Keyed, HegotaV010, Pr12907, Pr12907And12930, Pr12930, Rules, validate_proposals,
+}
 use ingot::frame::ProofVerifiers
 use ingot::processor::{Capacity, Receipt, TxRequest, Withdrawal, apply, bump_zero_nonce_accounts, checked, system_call, withdraw}
 use ingot::source::StateSource
@@ -70,19 +73,30 @@ impl<S: StateSource> Evm<S> {
     /// that fails; or the host status that stopped them, such as a lazy
     /// source's that cannot give the sender's account.
     pub fn validate(mut self, _ request: TxRequest, _ block: BlockEnv) -> Result<i32, i32> {
-        let available = Capacity::of(block, self.config)
-        let checked = match self.config.fork {
-            Fork::Osaka => checked<Osaka>(mut self.tx, request, block, self.config, available),
-            Fork::Amsterdam => checked<Amsterdam>(mut self.tx, request, block, self.config, available),
-            Fork::HegotaDevnet0 => checked<HegotaDevnet0>(mut self.tx, request, block, self.config, available),
-            Fork::BogotaEip8298 => checked<BogotaEip8298>(mut self.tx, request, block, self.config, available),
-            Fork::BogotaProvisional => checked<BogotaProvisional>(mut self.tx, request, block, self.config, available),
-            Fork::Pr12930 => checked<Pr12930>(mut self.tx, request, block, self.config, available),
-            Fork::Pr12907 => checked<Pr12907>(mut self.tx, request, block, self.config, available),
-            Fork::Pr12907And12930 => checked<Pr12907And12930>(mut self.tx, request, block, self.config, available),
-            Fork::Pq40 => checked<Pq40>(mut self.tx, request, block, self.config, available),
-            Fork::Pr12845 => checked<Pr12845>(mut self.tx, request, block, self.config, available),
+        match self.config.fork {
+            Fork::Osaka => self.validate_with_rules<Osaka>(request, block),
+            Fork::Amsterdam => self.validate_with_rules<Amsterdam>(request, block),
+            Fork::HegotaDevnet0 => self.validate_with_rules<HegotaDevnet0>(request, block),
+            Fork::BogotaEip8298 => self.validate_with_rules<BogotaEip8298>(request, block),
+            Fork::BogotaProvisional => self.validate_with_rules<BogotaProvisional>(request, block),
+            Fork::Pr12930 => self.validate_with_rules<Pr12930>(request, block),
+            Fork::Pr12907 => self.validate_with_rules<Pr12907>(request, block),
+            Fork::Pr12907And12930 => self.validate_with_rules<Pr12907And12930>(request, block),
+            Fork::Pq40 => self.validate_with_rules<Pq40>(request, block),
+            Fork::Pr12845 => self.validate_with_rules<Pr12845>(request, block),
+            Fork::Pr12845Keyed => self.validate_with_rules<Pr12845Keyed>(request, block),
+            Fork::Pq40Keyed => self.validate_with_rules<Pq40Keyed>(request, block),
+            Fork::HegotaV010 => self.validate_with_rules<HegotaV010>(request, block),
         }
+    }
+
+    /// Validate a transaction with a host's statically composed proposal set.
+    pub fn validate_with_rules<F: Rules>(mut self, _ request: TxRequest, _ block: BlockEnv) -> Result<i32, i32> {
+        validate_proposals<F>()
+        var config = self.config
+        config.fork = F::FORK
+        let available = Capacity::of(block, config)
+        let checked = checked<F>(mut self.tx, request, block, config, available)
         if checked.status != OK { Result::Err(checked.status) } else { Result::Ok(checked.invalid) }
     }
 
@@ -95,6 +109,15 @@ impl<S: StateSource> Evm<S> {
         self.apply(request, block, available: Capacity::of(block, self.config), mut tracer, commit: true)
     }
 
+    /// Execute a transaction with a host's statically composed proposal set.
+    pub fn transact_with_rules<F: Rules, T: Tracer>(
+        mut self, _ request: TxRequest, _ block: BlockEnv, _ tracer: mut T,
+    ) -> Receipt {
+        var config = self.config
+        config.fork = F::FORK
+        self.apply_with_rules<F>(request, block, available: Capacity::of(block, config), mut tracer, commit: true)
+    }
+
     /// Runs a transaction as `transact` does and keeps none of its changes.
     /// The receipt is the one `transact` would give.
     pub fn simulate<T: Tracer>(mut self, _ request: TxRequest, _ block: BlockEnv, _ tracer: mut T) -> Receipt {
@@ -105,22 +128,34 @@ impl<S: StateSource> Evm<S> {
     /// `available` gas left.
     pub(ingot) fn apply<T: Tracer>(mut self, _ request: TxRequest, _ block: BlockEnv, available: Capacity,
                                    _ tracer: mut T, commit: bool) -> Receipt {
+        match self.config.fork {
+            Fork::Osaka => self.apply_with_rules<Osaka>(request, block, available, mut tracer, commit),
+            Fork::Amsterdam => self.apply_with_rules<Amsterdam>(request, block, available, mut tracer, commit),
+            Fork::HegotaDevnet0 => self.apply_with_rules<HegotaDevnet0>(request, block, available, mut tracer, commit),
+            Fork::BogotaEip8298 => self.apply_with_rules<BogotaEip8298>(request, block, available, mut tracer, commit),
+            Fork::BogotaProvisional => self.apply_with_rules<BogotaProvisional>(request, block, available, mut tracer, commit),
+            Fork::Pr12930 => self.apply_with_rules<Pr12930>(request, block, available, mut tracer, commit),
+            Fork::Pr12907 => self.apply_with_rules<Pr12907>(request, block, available, mut tracer, commit),
+            Fork::Pr12907And12930 => self.apply_with_rules<Pr12907And12930>(request, block, available, mut tracer, commit),
+            Fork::Pq40 => self.apply_with_rules<Pq40>(request, block, available, mut tracer, commit),
+            Fork::Pr12845 => self.apply_with_rules<Pr12845>(request, block, available, mut tracer, commit),
+            Fork::Pr12845Keyed => self.apply_with_rules<Pr12845Keyed>(request, block, available, mut tracer, commit),
+            Fork::Pq40Keyed => self.apply_with_rules<Pq40Keyed>(request, block, available, mut tracer, commit),
+            Fork::HegotaV010 => self.apply_with_rules<HegotaV010>(request, block, available, mut tracer, commit),
+        }
+    }
+
+    fn apply_with_rules<F: Rules, T: Tracer>(
+        mut self, _ request: TxRequest, _ block: BlockEnv, available: Capacity, _ tracer: mut T, commit: bool,
+    ) -> Receipt {
+        validate_proposals<F>()
+        var config = self.config
+        config.fork = F::FORK
         self.tx.clear_created_earlier()
         // A simulation is no part of a block's access list.
         let recording = self.tx.access().recording()
         if !commit { self.tx.access().set_recording(false) }
-        let receipt = match self.config.fork {
-            Fork::Osaka => apply<Osaka>(mut self.tx, request, block, self.config, available, mut tracer, commit),
-            Fork::Amsterdam => apply<Amsterdam>(mut self.tx, request, block, self.config, available, mut tracer, commit),
-            Fork::HegotaDevnet0 => apply<HegotaDevnet0>(mut self.tx, request, block, self.config, available, mut tracer, commit),
-            Fork::BogotaEip8298 => apply<BogotaEip8298>(mut self.tx, request, block, self.config, available, mut tracer, commit),
-            Fork::BogotaProvisional => apply<BogotaProvisional>(mut self.tx, request, block, self.config, available, mut tracer, commit),
-            Fork::Pr12930 => apply<Pr12930>(mut self.tx, request, block, self.config, available, mut tracer, commit),
-            Fork::Pr12907 => apply<Pr12907>(mut self.tx, request, block, self.config, available, mut tracer, commit),
-            Fork::Pr12907And12930 => apply<Pr12907And12930>(mut self.tx, request, block, self.config, available, mut tracer, commit),
-            Fork::Pq40 => apply<Pq40>(mut self.tx, request, block, self.config, available, mut tracer, commit),
-            Fork::Pr12845 => apply<Pr12845>(mut self.tx, request, block, self.config, available, mut tracer, commit),
-        }
+        let receipt = apply<F>(mut self.tx, request, block, config, available, mut tracer, commit)
         self.tx.access().set_recording(recording)
         receipt
     }
@@ -154,6 +189,9 @@ impl<S: StateSource> Evm<S> {
             Fork::Pr12907And12930 => system_call<Pr12907And12930>(mut self.tx, target, data, block, self.config),
             Fork::Pq40 => system_call<Pq40>(mut self.tx, target, data, block, self.config),
             Fork::Pr12845 => system_call<Pr12845>(mut self.tx, target, data, block, self.config),
+            Fork::Pr12845Keyed => system_call<Pr12845Keyed>(mut self.tx, target, data, block, self.config),
+            Fork::Pq40Keyed => system_call<Pq40Keyed>(mut self.tx, target, data, block, self.config),
+            Fork::HegotaV010 => system_call<HegotaV010>(mut self.tx, target, data, block, self.config),
         }
     }
 
@@ -169,6 +207,9 @@ impl<S: StateSource> Evm<S> {
             Fork::Pr12907And12930 => withdraw<Pr12907And12930>(mut self.tx, withdrawals, self.config),
             Fork::Pq40 => withdraw<Pq40>(mut self.tx, withdrawals, self.config),
             Fork::Pr12845 => withdraw<Pr12845>(mut self.tx, withdrawals, self.config),
+            Fork::Pr12845Keyed => withdraw<Pr12845Keyed>(mut self.tx, withdrawals, self.config),
+            Fork::Pq40Keyed => withdraw<Pq40Keyed>(mut self.tx, withdrawals, self.config),
+            Fork::HegotaV010 => withdraw<HegotaV010>(mut self.tx, withdrawals, self.config),
         }
     }
 
@@ -184,6 +225,9 @@ impl<S: StateSource> Evm<S> {
             Fork::Pr12907And12930 => bump_zero_nonce_accounts<Pr12907And12930>(mut self.tx, accounts, self.config),
             Fork::Pq40 => bump_zero_nonce_accounts<Pq40>(mut self.tx, accounts, self.config),
             Fork::Pr12845 => bump_zero_nonce_accounts<Pr12845>(mut self.tx, accounts, self.config),
+            Fork::Pr12845Keyed => bump_zero_nonce_accounts<Pr12845Keyed>(mut self.tx, accounts, self.config),
+            Fork::Pq40Keyed => bump_zero_nonce_accounts<Pq40Keyed>(mut self.tx, accounts, self.config),
+            Fork::HegotaV010 => bump_zero_nonce_accounts<HegotaV010>(mut self.tx, accounts, self.config),
         }
     }
 }

@@ -268,3 +268,13 @@ fn bogota_decodes_frame_transactions_and_rejects_before_bogota() {
     let keyed = decode_hex("0x06de01c10180940000000000000000000000000000000000001111c0c28080c0").unwrap()
     core::assert(is_malformed(Fork::HegotaDevnet0, keyed.span()))
 }
+
+#[test]
+fn variable_claim_missing_prefix_is_malformed() {
+    // A single PROOF frame with empty data. Legacy hashing accepts the RLP
+    // envelope and leaves the proof length check to transaction validation.
+    let raw = decode_hex("0x06e601c080940000000000000000000000000000000000001111c9c8038080c280808080c28080c0").unwrap()
+    core::assert(decode_transaction_at(fork: Fork::HegotaDevnet0, raw.span()).is_ok())
+    core::assert(is_malformed(Fork::Pr12930, raw.span()))
+    core::assert(is_malformed(Fork::Pq40, raw.span()))
+}

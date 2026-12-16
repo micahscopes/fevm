@@ -194,6 +194,8 @@ fn bogota_frame_receipt_encodes_three_fields_without_bloom() {
         execution_gas_used: 22_057, state_gas_used: 183_600, created: Option::None, output: MemBuffer::empty(),
         logs: LogBuffer::new(), payer: Option::Some(0x1111), frame_receipts,
     }
+    // EIPs #12845 at 03f379c364, Receipt(selector=1), eth-remerkleable v0.1.33.
+    core::assert(frame_ssz_receipt_root(r).unwrap() == 0x2d27935097942329ce4334be1c03d5c43d953b391fbb021b87ff9ecc93bdeb4a)
     var enc = Encoder::new()
     encode_receipt(mut enc, r, kind: TX_FRAME)
     let encoded = enc.finish().unwrap()
@@ -208,4 +210,19 @@ fn bogota_frame_receipt_encodes_three_fields_without_bloom() {
     ]
     core::assert(encoded.len() == 48)
     for i in 0..48 { core::assert(encoded[i] == expected[i]) }
+}
+
+#[test]
+fn bogota_frame_receipt_ssz_with_log() {
+    // EIPs #12845 at 03f379c364, Receipt(selector=1), eth-remerkleable v0.1.33.
+    var data = MemBuffer::empty()
+    for i in 0..65 { data.push(i.downcast_unchecked()) }
+    var logs = LogBuffer::new()
+    core::assert(logs.append(address: 0x1234, topics: [1, 2, 3, 4], topic_count: 4, data: data.span()))
+    var r = receipt(status: OK, cumulative_gas_used: 205_657, logs: LogBuffer::new())
+    r.payer = Option::Some(0x1111)
+    core::assert(r.frame_receipts.try_push(FrameReceipt {
+        status: FRAME_STATUS_SUCCESS, execution_gas: 107, state_gas: 123, logs,
+    }).is_ok())
+    core::assert(frame_ssz_receipt_root(r).unwrap() == 0x3acbf6ff1e80d3ca58e9ab355cc480dffc7faf51bd08721c870a3646d60172c6)
 }

@@ -19,16 +19,14 @@ impl RootSource for MemVec<u256> {
     fn at(self, _ index: usize) -> u256 { self[index] }
 }
 
-struct ByteChunks { bytes: MemSpan }
-
-impl RootSource for ByteChunks {
-    fn root_count(self) -> usize { (self.bytes.len() + 31) / 32 }
+impl RootSource for MemSpan {
+    fn root_count(self) -> usize { (self.len() + 31) / 32 }
     fn at(self, _ index: usize) -> u256 {
         let start = index * 32
         var word: u256 = 0
         for i in 0..32 {
-            if start + i >= self.bytes.len() { break }
-            word |= (self.bytes[start + i] as u256) << ((31 - i) * 8) as u256
+            if start + i >= self.len() { break }
+            word |= (self[start + i] as u256) << ((31 - i) * 8) as u256
         }
         word
     }
@@ -82,7 +80,7 @@ pub fn progressive_list<R: RootSource>(_ roots: R) -> u256 {
 }
 
 pub fn bytes_root(_ bytes: MemSpan) -> u256 {
-    pair(progressive(ByteChunks { bytes }, 0, 1), uint_root(bytes.len() as u256, len: 8))
+    pair(progressive(bytes, 0, 1), uint_root(bytes.len() as u256, len: 8))
 }
 
 pub fn container<const N: usize>(_ fields: [u256; N]) -> u256 {

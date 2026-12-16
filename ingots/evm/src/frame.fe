@@ -616,7 +616,9 @@ impl FrameContext {
             TXPARAM_STATE_GAS_LEFT => Option::Some(pool as u256),
             TXPARAM_LEGACY_NONCE => if F::KEYED_NONCES { Option::Some(self.legacy_nonce) } else { Option::None },
             TXPARAM_NONCE_KEY_COUNT => if F::KEYED_NONCES { Option::Some(self.tx.nonce_keys.len() as u256) } else { Option::None },
-            TXPARAM_NONCE_KEYS_HASH => if F::KEYED_NONCES { Option::Some(nonce_keys_hash(self.tx.nonce_keys)) } else { Option::None },
+            TXPARAM_NONCE_KEYS_HASH => if !F::KEYED_NONCES { Option::None }
+                else if F::SSZ_FRAME_TX { frame_ssz::nonce_keys_root(self.tx.nonce_keys) }
+                else { Option::Some(nonce_keys_hash(self.tx.nonce_keys)) },
             TXPARAM_NONCE_KEY_0 => if F::KEYED_NONCES {
                 Option::Some(if self.tx.nonce_keys.len() != 0 { self.tx.nonce_keys[0] } else { 0 })
             } else { Option::None },
@@ -683,8 +685,8 @@ impl FrameContext {
             let data = frame.data.span()
             let Option::Some(layout) = proof_claim_layout<F>(data) else { continue }
             if layout.key_len() != 32 || layout.message_len() != 32 { continue }
-            let msg = if layout.uses_sig_hash<F>(data) { self.sig_hash } else { claim_word(data, layout.message_start) }
-            if claim_word(data, layout.key_start) == key && msg == message { return true }
+            let resolved_message = if layout.uses_sig_hash<F>(data) { self.sig_hash } else { claim_word(data, layout.message_start) }
+            if claim_word(data, layout.key_start) == key && resolved_message == message { return true }
         }
         false
     }
@@ -861,7 +863,7 @@ pub fn prove_with_protocol_verifiers<F: Rules>(verifiers: ref ProofVerifiers, ad
 /// EIPs #12930 protocol verifier input, after resolving the message sentinel.
 pub fn prove_variable_protocol_verifier(address: u256, key: MemSpan, message: u256, proof: MemSpan, gas: u64) -> bool {
     if address == SECP256K1_VERIFIER {
-        gas >= SECP256K1_VERIFIER_GAS && key.len() == 32 && verify_secp256k1(claim_word(key, 0), message, proof)
+        gas >= SECP256K1_VERIFIER_GAS && key.len() == 32 && verify_secp256k1(key: claim_word(key, 0), message, proof)
     } else if address == LEANSPHINCS_VERIFIER {
         gas >= 21200 && leansphincs_compact::verify_padded_word(public_key: key, message, signature: proof)
     } else {
@@ -969,7 +971,7 @@ impl FrameTx {
     /// reserved flags >= 8, wrong field widths and non-canonical RLP.
     pub fn decode_payload<F: Rules>(_ payload: MemSpan) -> Result<FrameDecodeError, FrameTx> {
         let _ = F::FRAME_DEPENDENCIES
-        if F::SSZ_FRAME_TX { return frame_ssz::decode(payload, assertions: F::TX_ASSERTIONS) }
+        if F::SSZ_FRAME_TX { return frame_ssz::decode(payload, assertions: F::TX_ASSERTIONS, keyed: F::KEYED_NONCES) }
         let rlp = payload
         with (rlp) {
             var items = Decoder::new()
@@ -993,6 +995,7 @@ impl FrameTx {
             var frames: MemVec<TxFrame> = MemVec::new()
             var unknown_mode = false
             var reserved_flags = false
+            var malformed_claim = false
             let frames_dec = mut fields.list()
             let max_mode: u64 = if F::TX_ASSERTIONS { 5 } else { 4 }
             while !frames_dec.is_empty() {
@@ -1007,6 +1010,12 @@ impl FrameTx {
                 let state_limit = limits.u64()
                 let value = frame_dec.uint()
                 let data_span = frame_dec.bytes()
+                // Hashing a variable claim needs its exact proof boundary. Reject a
+                // malformed prefix here, before hash allocation can fail separately.
+                if F::VARIABLE_CLAIMS && mode_word == FRAME_MODE_PROOF as u64
+                    && proof_claim_layout<F>(data_span).is_none() {
+                    malformed_claim = true
+                }
                 let data = match MemBuffer::try_from_span(data_span) {
                     Option::Some(buf) => buf,
                     Option::None => {
@@ -1038,6 +1047,7 @@ impl FrameTx {
             if nonce_keys_listed { return Result::Err(FrameDecodeError::NonceKeys) }
             if unknown_mode { return Result::Err(FrameDecodeError::UnknownMode) }
             if reserved_flags { return Result::Err(FrameDecodeError::ReservedFlags) }
+            if malformed_claim { return Result::Err(FrameDecodeError::Malformed) }
             if !allocated { return Result::Err(FrameDecodeError::Allocation) }
             Result::Ok(FrameTx {
                 chain_id,
@@ -1063,7 +1073,10 @@ impl FrameTx {
     /// Encodes as `0x06 || RLP(payload)`.
     pub fn encode<F: Rules>(self) -> Option<MemBuffer> {
         let _ = F::FRAME_DEPENDENCIES
-        if F::SSZ_FRAME_TX { return frame_ssz::encode(self) }
+        if F::SSZ_FRAME_TX {
+            if !F::KEYED_NONCES && self.nonce_keys.len() != 0 { return Option::None }
+            return frame_ssz::encode(self)
+        }
         encode_frame_tx_body<F>(self, elide_proof: false)
     }
 
@@ -1071,7 +1084,10 @@ impl FrameTx {
     /// payload with the fields of `F`.
     pub fn sig_hash<F: Rules>(self) -> Option<u256> {
         let _ = F::FRAME_DEPENDENCIES
-        if F::SSZ_FRAME_TX { return frame_ssz::sig_hash(self) }
+        if F::SSZ_FRAME_TX {
+            if !F::KEYED_NONCES && self.nonce_keys.len() != 0 { return Option::None }
+            return frame_ssz::sig_hash(self)
+        }
         let encoded = encode_frame_tx_body<F>(self, elide_proof: true)?
         Option::Some(keccak256_word(encoded.span()))
     }
@@ -1110,7 +1126,10 @@ impl FrameTx {
     /// EIP-8141 transaction hash: `keccak256(0x06 || RLP([sig_hash, witness_hash]))`.
     pub fn tx_hash<F: Rules>(self) -> Option<u256> {
         let _ = F::FRAME_DEPENDENCIES
-        if F::SSZ_FRAME_TX { return frame_ssz::tx_hash(self) }
+        if F::SSZ_FRAME_TX {
+            if !F::KEYED_NONCES && self.nonce_keys.len() != 0 { return Option::None }
+            return frame_ssz::tx_hash(self)
+        }
         let sig = self.sig_hash<F>()?
         let wit = self.witness_hash_for<F>()?
         var rlp = Encoder::new()
@@ -1245,7 +1264,22 @@ pub fn frame_intrinsic_gas_for<F: Rules>(_ tx: FrameTx) -> Option<FrameIntrinsic
     var base = FRAME_TX_INTRINSIC_COST + FRAME_TX_PER_FRAME_COST * count + FRAME_TRANSFER_COST * transfers
     var floor_base = FRAME_TX_INTRINSIC_COST
     if F::KEYED_NONCES {
-        let nonce_bytes = nonce_calldata(tx)?
+        let nonce_bytes = if F::SSZ_FRAME_TX {
+            // EIP-8250 prices fixed-width keys and the sequence in big endian,
+            // independently of their little-endian SSZ wire representation.
+            let key_bytes = tx.nonce_keys.len() * 32
+            let price_seq = key_bytes > 0 && tx.nonce != MAX_NONCE_SEQ
+            var bytes = MemBuffer::try_new(key_bytes + (if price_seq { 8 } else { 0 }))?
+            for i in 0..tx.nonce_keys.len() {
+                bytes.write_word(offset: i * 32, value: tx.nonce_keys[i])
+            }
+            if price_seq {
+                for i in 0..8 {
+                    bytes[key_bytes + i] = ((tx.nonce as u256) >> ((7 - i) * 8) as u256).downcast_truncate()
+                }
+            }
+            bytes
+        } else { nonce_calldata(tx)? }
         standard_tokens += data_tokens(nonce_bytes.span())
         content_bytes += nonce_bytes.len().downcast_unchecked()
         let key_count: u128 = tx.nonce_keys.len().downcast_unchecked()

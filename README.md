@@ -373,13 +373,12 @@ world and the `Evm`'s allocations are the same for every fork.
 
 Each pin after Amsterdam names a set of proposal revisions. In
 `ingots/evm/src/fork.fe`, each `Proposal` implementation declares the rules and
-resources of one revision. The pin lists those types over the Amsterdam base
-and supplies its selector through `AmsterdamAt`.
+resources of one revision. A compiled pin lists those types over the Amsterdam
+base and supplies a selector through `AmsterdamAt`. A transaction host can pass
+its own composition to `Evm::validate_with_rules` or `Evm::transact_with_rules`.
 
 ```fe
-pub type HegotaDevnet0 =
-    With<Eip8141At4ac9c0fd, With<Eip7851At3e077bf4, With<Eip8151At78597b80, With<Eip8483At05c188b0,
-    AmsterdamAt<{Fork::HegotaDevnet0}>>>>>
+type FrameRules = With<Eip7906At25ac2920, With<Eip8141At4ac9c0fd, Amsterdam>>
 ```
 
 `With` takes the union of enabled switches and resource claims. Two revisions
@@ -399,11 +398,34 @@ the new pin. The interpreter reads the resulting `Rules` constants, such as
 | `HegotaDevnet0` | the execution scope of hegota-devnet-0: EIP-8141 (4ac9c0fd), EIP-7851 (3e077bf4), EIP-8151 (78597b80), EIP-8483 (05c188b0 / sys-asm#60 e00c527) | `hegota-devnet-0`, 2 |
 | `BogotaEip8298` | `HegotaDevnet0` with EIP-8298 (SETCODEFROM, 43032fdb) in place of EIP-7851 | `bogota-eip8298`, 3 |
 | `BogotaProvisional` | `HegotaDevnet0` with EIP-7906, EIP-8250, EIP-4758, EIP-8253 and EIP-8272 | `bogota-provisional`, 4 |
+| `HegotaV010` | fixed claims with EIP-8141 at 2a8d5a46 for tests-hegota-devnet@v0.1.0 | `hegota-v0.1.0`, 23 |
+| `Pr12930` | #12930 variable-length claims, memory-form HASCLAIM, and the 36-byte key verifier | `bogota+12930`, 16 |
+| `Pr12907` | #12907 approval scope flags restricted to VERIFY | `bogota+12907`, 17 |
+| `Pr12907And12930` | #12907 and #12930 together | `bogota+12907+12930`, 18 |
+| `Pq40` | #12930 with #12931 and #12932, including the 40-byte signing hash and leanSPHINCS verifier | `bogota+12930+12931+12932`, 19 |
+| `Pr12845` | #12845 SSZ envelope with fixed claims and SHA-256 signing | `bogota+12845`, 20 |
+| `Pr12845Keyed` | SSZ with EIP-8250 nonce keys | `bogota+8250+12845`, 21 |
+| `Pq40Keyed` | 40-byte signing with EIP-8250 nonce keys | `bogota+8250+12930+12931+12932`, 22 |
 
 The session and case bytes 0 and 1 are Osaka and Amsterdam.
+The command line accepts only the sets in the table. A host can combine other
+compatible proposals without allocating a session byte. For example, the
+following rules restrict approval flags to VERIFY frames and enable transaction
+tracing over either signing format.
 
-`ingots/evm/src/frame.fe` holds the encoding of a frame transaction, which is RLP with keccak256,
-behind `FrameTx::decode`, `encode`, `sig_hash` and `tx_hash`.
+```fe
+use fevm::{Eip7906At25ac2920, Pq40, Pr12845, Pr12907At81110233, With}
+
+type VerifyTracedWide = With<Pr12907At81110233, With<Eip7906At25ac2920, Pq40>>
+type VerifyTracedSsz = With<Pr12907At81110233, With<Eip7906At25ac2920, Pr12845>>
+```
+
+The `FrameTx::decode`, `encode`, `sig_hash` and `tx_hash` methods select the
+wire format and hash algorithms through their `Rules` type. The RLP pins
+use Keccak. The SSZ pin uses the SHA-256 signing domain defined by #12845
+and stores type-prefixed SSZ roots in the transaction and receipt tries.
+The paired 40-byte signing and verifier rules require #12930. The pinned
+SSZ draft uses fixed claims. Nonce keys must be empty unless EIP-8250 is selected.
 
 ### Tracing
 

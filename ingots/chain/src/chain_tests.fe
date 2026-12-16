@@ -538,3 +538,37 @@ fn bogota_chain_imports_block_with_frame_tx_and_rejects_missing_pq_or_wrong_fork
     let raw_tx = frame_transaction_with_default_verification()
     import_frame_tx_block_checks(raw_tx.span(), Config::hegota_devnet_0())
 }
+
+#[test]
+fn variable_claim_missing_prefix_rejects_block() {
+    // An empty PROOF has no length prefix. The block must be invalid before
+    // execution, without reporting an allocation failure or advancing the head.
+    let raw = decode_hex("0x06e601c080940000000000000000000000000000000000001111c9c8038080c280808080c28080c0").unwrap()
+    var transactions = Trie::new()
+    transactions.item().raw(raw.span())
+    var world = bogota_genesis_world(with_pq_validator: true)
+    let initial = state_root(mut world).unwrap()
+    let parent = encode_bogota_header(
+        parent_hash: 0, coinbase: 0, state_root_word: initial,
+        tx_root: EMPTY_ROOT, receipt_root: EMPTY_ROOT, bloom: Bloom::new(),
+        number: 0, gas_limit: 30_000_000, gas_used: 15_000_000, timestamp: 1000,
+        base_fee: 10, requests_hash: EMPTY_REQUESTS_HASH, bal_hash: EMPTY_BAL_HASH, slot_number: 0,
+    )
+    let genesis = Header::decode(parent.span()).unwrap()
+    let parent_hash = genesis.hash
+    let child = encode_bogota_header(
+        parent_hash: genesis.hash, coinbase: 0xc01b, state_root_word: initial,
+        tx_root: transactions.root().unwrap(), receipt_root: EMPTY_ROOT, bloom: Bloom::new(),
+        number: 1, gas_limit: 30_000_000, gas_used: 0, timestamp: 1012,
+        base_fee: 10, requests_hash: EMPTY_REQUESTS_HASH, bal_hash: EMPTY_BAL_HASH, slot_number: 1,
+    )
+    let encoded = encode_block_with_one_typed_tx(child.span(), raw.span())
+    let schedule = Schedule::new(Config::of(fevm::Fork::Pr12930))
+    var chain = Chain::new(world, schedule, chain_id: 1, genesis)
+    var tracer = ()
+    match chain.import(encoded.span(), mut tracer) {
+        Import::Invalid(InvalidBlock::Undecodable(0, TxError::Malformed)) => {},
+        _ => core::assert(false),
+    }
+    core::assert(chain.head().hash == parent_hash && root(mut chain) == initial)
+}

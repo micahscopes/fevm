@@ -1,0 +1,29 @@
+use fevm::{Amsterdam, Osaka, Eip8141At2a8d5a46, Pr12845At03f379c3, Pr12930AtF052d78b, Pr12931At3930777c, Pr12932AtEe55b436, Rules, With}
+
+type Base = With<Eip8141At2a8d5a46, Amsterdam>
+type Variable = With<Pr12930AtF052d78b, Base>
+type IncompletePair = With<Pr12931At3930777c, Variable>
+type WideFixedClaim = With<Pr12931At3930777c, With<Pr12932AtEe55b436, Base>>
+type VariableSsz = With<Pr12845At03f379c3, Variable>
+
+#[test]
+fn incomplete_pair_is_rejected() {
+    core::assert(IncompletePair::FRAME_DEPENDENCIES == 1)
+}
+
+#[test]
+fn wide_fixed_claim_is_rejected() {
+    core::assert(WideFixedClaim::FRAME_DEPENDENCIES == 1)
+}
+
+#[test]
+fn variable_ssz_is_rejected() {
+    core::assert(VariableSsz::FRAME_DEPENDENCIES == 1)
+}
+
+type SinglePoolFrames = With<Eip8141At2a8d5a46, Osaka>
+
+#[test]
+fn single_pool_frames_is_rejected() {
+    core::assert(SinglePoolFrames::FRAME_DEPENDENCIES == 1)
+}

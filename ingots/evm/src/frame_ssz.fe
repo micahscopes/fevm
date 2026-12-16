@@ -95,17 +95,18 @@ fn put_frame(_ out: mut MemBuffer, _ start: usize, _ frame: TxFrame) {
 }
 
 pub(ingot) fn encode(_ tx: FrameTx) -> Option<MemBuffer> {
-    if tx.nonce_keys.len() != 0 || tx.frames.len() > MAX_FRAMES { return Option::None }
+    if tx.frames.len() > MAX_FRAMES { return Option::None }
     let (frames_len, proofs_len) = list_sizes(tx)?
+    let key_len = tx.nonce_keys.len() as u256 * 32
     let blob_len = tx.blob_versioned_hashes.len() as u256 * 32
-    let size = (1 + TX_FIXED + 1 + PAYLOAD_FIXED + frames_len + proofs_len) as u256 + blob_len
+    let size = (1 + TX_FIXED + 1 + PAYLOAD_FIXED + frames_len + proofs_len) as u256 + blob_len + key_len
     if size > LENGTH_LIMIT { return Option::None }
     var out = MemBuffer::try_new(size.downcast_unchecked())?
     out[0] = FRAME_TX_TYPE
     put_uint(mut out, 1, TX_FIXED as u256, 4)
     let payload = 1 + TX_FIXED
     let fields = payload + 1
-    let frame_base = fields + PAYLOAD_FIXED
+    let frame_base = fields + PAYLOAD_FIXED + key_len.downcast_unchecked()
     let blobs_base = frame_base + frames_len
     let proof_base = blobs_base + blob_len.downcast_unchecked()
     put_uint(mut out, 5, (proof_base - 1) as u256, 4)
@@ -114,10 +115,13 @@ pub(ingot) fn encode(_ tx: FrameTx) -> Option<MemBuffer> {
     put_uint(mut out, fields + 32, PAYLOAD_FIXED as u256, 4)
     put_uint(mut out, fields + 36, tx.nonce as u256, 8)
     put_address(mut out, fields + 44, tx.sender)
-    put_uint(mut out, fields + 64, PAYLOAD_FIXED as u256, 4)
+    put_uint(mut out, fields + 64, (frame_base - fields) as u256, 4)
     put_uint(mut out, fields + 68, tx.max_fee, 32)
     put_uint(mut out, fields + 100, tx.max_priority_fee_per_gas, 32)
-    put_uint(mut out, fields + 132, (PAYLOAD_FIXED + frames_len) as u256, 4)
+    put_uint(mut out, fields + 132, (blobs_base - fields) as u256, 4)
+    for i in 0..tx.nonce_keys.len() {
+        put_uint(mut out, fields + PAYLOAD_FIXED + 32 * i, tx.nonce_keys[i], 32)
+    }
     for i in 0..tx.blob_versioned_hashes.len() {
         out.write_word(offset: blobs_base + 32 * i, value: tx.blob_versioned_hashes[i])
     }
@@ -153,12 +157,12 @@ fn list_count(_ list: MemSpan) -> Option<usize> {
     Option::Some(first / 4)
 }
 
-fn list_item(_ list: MemSpan, count: usize, index: usize) -> Option<MemSpan> {
+fn list_range(_ list: MemSpan, count: usize, index: usize) -> Option<(usize, usize)> {
     if index >= count { return Option::None }
     let start = read_offset(list, 4 * index)
     let end = if index + 1 < count { read_offset(list, 4 * (index + 1)) } else { list.len() }
     if start < 4 * count || start > end || end > list.len() { return Option::None }
-    Option::Some(list.slice(offset: start, len: end - start))
+    Option::Some((start, end - start))
 }
 
 fn read_frame(_ bytes: MemSpan, _ proof: MemSpan, assertions: bool) -> Result<FrameDecodeError, TxFrame> {
@@ -198,7 +202,7 @@ fn read_frame(_ bytes: MemSpan, _ proof: MemSpan, assertions: bool) -> Result<Fr
     })
 }
 
-pub(ingot) fn decode(_ bytes: MemSpan, assertions: bool) -> Result<FrameDecodeError, FrameTx> {
+pub(ingot) fn decode(_ bytes: MemSpan, assertions: bool, keyed: bool) -> Result<FrameDecodeError, FrameTx> {
     if bytes.len() < TX_FIXED + 1 + PAYLOAD_FIXED || read_offset(bytes, 0) != TX_FIXED {
         return Result::Err(FrameDecodeError::Malformed)
     }
@@ -215,26 +219,35 @@ pub(ingot) fn decode(_ bytes: MemSpan, assertions: bool) -> Result<FrameDecodeEr
         || (fields.len() - blobs_base) % 32 != 0 {
         return Result::Err(FrameDecodeError::Malformed)
     }
-    if frame_base != nonce_base { return Result::Err(FrameDecodeError::NonceKeys) }
+    if !keyed && frame_base != nonce_base { return Result::Err(FrameDecodeError::NonceKeys) }
+    if (frame_base - nonce_base) % 32 != 0 { return Result::Err(FrameDecodeError::Malformed) }
+    var nonce_keys: MemVec<u256> = MemVec::new()
+    for i in 0..(frame_base - nonce_base) / 32 {
+        if nonce_keys.try_push(read_uint(fields, nonce_base + i * 32, 32)).is_err() {
+            return Result::Err(FrameDecodeError::Allocation)
+        }
+    }
     let frame_list = fields.slice(offset: frame_base, len: blobs_base - frame_base)
     let Option::Some(frame_count) = list_count(frame_list) else { return Result::Err(FrameDecodeError::Malformed) }
     let Option::Some(proof_count) = list_count(proof_list) else { return Result::Err(FrameDecodeError::Malformed) }
     var frames: MemVec<TxFrame> = MemVec::new()
     var proof_index: usize = 0
     for i in 0..frame_count {
-        let Option::Some(frame) = list_item(frame_list, count: frame_count, index: i) else {
+        let Option::Some((frame_start, frame_len)) = list_range(frame_list, count: frame_count, index: i) else {
             return Result::Err(FrameDecodeError::Malformed)
         }
-        let proof = if frame.len() >= 2 && frame[1] == FRAME_MODE_PROOF {
-            let Option::Some(item) = list_item(proof_list, count: proof_count, index: proof_index) else {
+        let frame = frame_list.slice(offset: frame_start, len: frame_len)
+        let (proof_start, proof_len) = if frame.len() >= 2 && frame[1] == FRAME_MODE_PROOF {
+            let Option::Some((start, len)) = list_range(proof_list, count: proof_count, index: proof_index) else {
                 return Result::Err(FrameDecodeError::Malformed)
             }
             if i != proof_index { return Result::Err(FrameDecodeError::Malformed) }
             proof_index += 1
-            item
+            (start, len)
         } else {
-            frame.slice(offset: 0, len: 0)
+            (0, 0)
         }
+        let proof = proof_list.slice(offset: proof_start, len: proof_len)
         let decoded = read_frame(frame, proof, assertions)?
         if frames.try_push(decoded).is_err() { return Result::Err(FrameDecodeError::Allocation) }
     }
@@ -248,7 +261,7 @@ pub(ingot) fn decode(_ bytes: MemSpan, assertions: bool) -> Result<FrameDecodeEr
     }
     Result::Ok(FrameTx {
         chain_id: read_uint(fields, 0, 32),
-        nonce_keys: MemVec::new(),
+        nonce_keys,
         nonce: read_uint(fields, 36, 8).downcast_unchecked(),
         sender: read_address(fields, 44),
         frames, max_fee: read_uint(fields, 68, 32), max_priority_fee_per_gas: read_uint(fields, 100, 32),
@@ -268,8 +281,17 @@ fn claim_data_root(_ frame: TxFrame) -> Option<u256> {
     Option::Some(bytes_root(claim.span()))
 }
 
+/// SSZ packs one little-endian uint256 per chunk, including the length mix-in for an empty list.
+pub fn nonce_keys_root(_ keys: MemVec<u256>) -> Option<u256> {
+    var roots: MemVec<u256> = MemVec::new()
+    for i in 0..keys.len() {
+        if roots.try_push(uint_root(keys[i], len: 32)).is_err() { return Option::None }
+    }
+    Option::Some(progressive_list(roots))
+}
+
 fn payload_root(_ tx: FrameTx) -> Option<u256> {
-    if tx.nonce_keys.len() != 0 || tx.frames.len() > MAX_FRAMES { return Option::None }
+    if tx.frames.len() > MAX_FRAMES { return Option::None }
     var frames: MemVec<u256> = MemVec::new()
     for i in 0..tx.frames.len() {
         let frame = ref tx.frames[i]
@@ -284,10 +306,9 @@ fn payload_root(_ tx: FrameTx) -> Option<u256> {
         ]))
         if frames.try_push(root).is_err() { return Option::None }
     }
-    let empty: [u256; 0] = []
     Option::Some(union_one(container([
         uint_root(tx.chain_id, len: 32),
-        progressive_list(empty),
+        nonce_keys_root(tx.nonce_keys)?,
         uint_root(tx.nonce as u256, len: 8),
         address_root(tx.sender),
         progressive_list(frames),

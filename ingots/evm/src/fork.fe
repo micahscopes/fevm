@@ -26,6 +26,9 @@ pub enum Fork {
     Pr12907And12930,
     Pq40,
     Pr12845,
+    Pr12845Keyed,
+    Pq40Keyed,
+    HegotaV010,
 }
 
 impl Copy for Fork {}
@@ -41,6 +44,9 @@ const FORK_PR_12907: u8 = 17
 const FORK_PR_12907_AND_12930: u8 = 18
 const FORK_PQ40: u8 = 19
 const FORK_PR_12845: u8 = 20
+const FORK_PR_12845_KEYED: u8 = 21
+const FORK_PQ40_KEYED: u8 = 22
+const FORK_HEGOTA_V010: u8 = 23
 
 impl Fork {
     /// The selector stored in session requests and native test cases.
@@ -56,6 +62,9 @@ impl Fork {
             Fork::Pr12907And12930 => FORK_PR_12907_AND_12930,
             Fork::Pq40 => FORK_PQ40,
             Fork::Pr12845 => FORK_PR_12845,
+            Fork::Pr12845Keyed => FORK_PR_12845_KEYED,
+            Fork::Pq40Keyed => FORK_PQ40_KEYED,
+            Fork::HegotaV010 => FORK_HEGOTA_V010,
         }
     }
 
@@ -72,6 +81,9 @@ impl Fork {
             FORK_PR_12907_AND_12930 => Option::Some(Fork::Pr12907And12930),
             FORK_PQ40 => Option::Some(Fork::Pq40),
             FORK_PR_12845 => Option::Some(Fork::Pr12845),
+            FORK_PR_12845_KEYED => Option::Some(Fork::Pr12845Keyed),
+            FORK_PQ40_KEYED => Option::Some(Fork::Pq40Keyed),
+            FORK_HEGOTA_V010 => Option::Some(Fork::HegotaV010),
             _ => Option::None,
         }
     }
@@ -88,6 +100,9 @@ impl Fork {
             Fork::Pr12907And12930 => Pr12907And12930::EIP_IDS,
             Fork::Pq40 => Pq40::EIP_IDS,
             Fork::Pr12845 => Pr12845::EIP_IDS,
+            Fork::Pr12845Keyed => Pr12845Keyed::EIP_IDS,
+            Fork::Pq40Keyed => Pq40Keyed::EIP_IDS,
+            Fork::HegotaV010 => HegotaV010::EIP_IDS,
         }
     }
 
@@ -105,6 +120,9 @@ impl Fork {
             Fork::Pr12907And12930 => 2,
             Fork::Pq40 => 2,
             Fork::Pr12845 => 2,
+            Fork::Pr12845Keyed => 2,
+            Fork::Pq40Keyed => 2,
+            Fork::HegotaV010 => 2,
         }
     }
 
@@ -124,6 +142,9 @@ impl Fork {
             Fork::Pr12907And12930 => proposal_settings<Pr12907And12930>(),
             Fork::Pq40 => proposal_settings<Pq40>(),
             Fork::Pr12845 => proposal_settings<Pr12845>(),
+            Fork::Pr12845Keyed => proposal_settings<Pr12845Keyed>(),
+            Fork::Pq40Keyed => proposal_settings<Pq40Keyed>(),
+            Fork::HegotaV010 => proposal_settings<HegotaV010>(),
         }
     }
 
@@ -226,9 +247,10 @@ pub trait Rules {
     const VERIFY_ONLY_APPROVAL: bool = false
     const MODERN_FRAME_VERIFIERS: bool = false
     const FRAME_DEPENDENCIES: u8 =
-        1 / (if Self::WIDE_SIGNING == Self::PQ40_VERIFIER
+        1 / (if (!Self::FRAME_TX || Self::STATE_GAS)
+            && Self::WIDE_SIGNING == Self::PQ40_VERIFIER
             && (!Self::WIDE_SIGNING || Self::VARIABLE_CLAIMS)
-            && (!Self::SSZ_FRAME_TX || (Self::MODERN_FRAME_VERIFIERS && !Self::VARIABLE_CLAIMS && !Self::KEYED_NONCES))
+            && (!Self::SSZ_FRAME_TX || (Self::MODERN_FRAME_VERIFIERS && !Self::VARIABLE_CLAIMS))
             && (!Self::VARIABLE_CLAIMS || Self::MODERN_FRAME_VERIFIERS)
             && (!(Self::TX_ASSERTIONS || Self::VERIFY_ONLY_APPROVAL) || Self::FRAME_TX) { 1 } else { 0 })
     // EIP-8141: the length in bytes of a leanSPHINCS signature, which the verifier at 0x81a3
@@ -577,12 +599,13 @@ type HegotaBase<const NAME: Fork> =
 /// The execution scope of hegota-devnet-0, in devnet table order.
 pub type HegotaDevnet0 = HegotaBase<{Fork::HegotaDevnet0}>
 
-type VariableClaimBase<const NAME: Fork> =
-    With<Pr12930AtF052d78b,
+type ModernFrameBase<const NAME: Fork> =
     With<Eip8141At2a8d5a46,
     With<Eip7851At3e077bf4,
     With<Eip8151At78597b80,
-    With<Eip8483At05c188b0, AmsterdamAt<NAME>>>>>>
+    With<Eip8483At05c188b0, AmsterdamAt<NAME>>>>>
+
+type VariableClaimBase<const NAME: Fork> = With<Pr12930AtF052d78b, ModernFrameBase<NAME>>
 
 /// An explicitly selected variable-claim revision of the Hegota rules.
 pub type Pr12930 = VariableClaimBase<{Fork::Pr12930}>
@@ -591,16 +614,21 @@ pub type Pr12907 = With<Pr12907At81110233, HegotaBase<{Fork::Pr12907}>>
 pub type Pr12907And12930 = With<Pr12907At81110233, VariableClaimBase<{Fork::Pr12907And12930}>>
 
 /// The paired wide-signing and 40-byte verifier revision.
-pub type Pq40 =
-    With<Pr12932AtEe55b436, With<Pr12931At3930777c, VariableClaimBase<{Fork::Pq40}>>>
+type WideBase<const NAME: Fork> =
+    With<Pr12932AtEe55b436, With<Pr12931At3930777c, VariableClaimBase<NAME>>>
+
+pub type Pq40 = WideBase<{Fork::Pq40}>
+pub type Pq40Keyed = With<Eip8250At247fb3ff, WideBase<{Fork::Pq40Keyed}>>
+
+/// Fixed claims with the verifier revision used by tests-hegota-devnet@v0.1.0.
+pub type HegotaV010 = ModernFrameBase<{Fork::HegotaV010}>
 
 /// SSZ with the separate, fixed-claim envelope and SHA-256 signing domain.
-pub type Pr12845 =
-    With<Pr12845At03f379c3,
-    With<Eip8141At2a8d5a46,
-    With<Eip7851At3e077bf4,
-    With<Eip8151At78597b80,
-    With<Eip8483At05c188b0, AmsterdamAt<{Fork::Pr12845}>>>>>>
+type SszBase<const NAME: Fork> =
+    With<Pr12845At03f379c3, ModernFrameBase<NAME>>
+
+pub type Pr12845 = SszBase<{Fork::Pr12845}>
+pub type Pr12845Keyed = With<Eip8250At247fb3ff, SszBase<{Fork::Pr12845Keyed}>>
 
 /// The draft execution scope using EIP-8298 in place of EIP-7851.
 pub type BogotaEip8298 =

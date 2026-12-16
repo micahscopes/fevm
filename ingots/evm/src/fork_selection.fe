@@ -22,9 +22,9 @@ const PROPOSALS: [ProposalInfo; 15] = [
     proposal<Pr12931At3930777c>(), proposal<Pr12932AtEe55b436>(),
 ]
 
-const BUILT_PINS: [Fork; 8] = [
+const BUILT_PINS: [Fork; 10] = [
     Fork::HegotaDevnet0, Fork::BogotaEip8298, Fork::BogotaProvisional,
-    Fork::Pr12930, Fork::Pr12907, Fork::Pr12907And12930, Fork::Pq40, Fork::Pr12845,
+    Fork::Pr12930, Fork::Pr12907, Fork::Pr12907And12930, Fork::Pq40, Fork::Pr12845, Fork::Pr12845Keyed, Fork::Pq40Keyed,
 ]
 
 fn mask(_ fork: Fork) -> u256 {
@@ -55,11 +55,21 @@ fn notation(_ set: u256, _ defaults: u256) -> MemBuffer {
     name
 }
 
-fn built_names(_ defaults: u256) -> MemBuffer {
+fn has_draft(_ set: u256) -> bool {
+    for index in 0..PROPOSALS.len() {
+        if PROPOSALS[index].number >= 12845 && set & (1 << (index as u256)) != 0 { return true }
+    }
+    false
+}
+
+fn built_names(_ defaults: u256, _ requested: u256) -> MemBuffer {
     var names = MemBuffer::empty()
+    let draft = has_draft(requested)
     for pin in BUILT_PINS {
+        let set = mask(pin)
+        if draft != has_draft(set) { continue }
         if names.len() != 0 { write!(mut names, ", ") }
-        write!(mut names, notation(mask(pin), defaults))
+        write!(mut names, notation(set, defaults))
     }
     names
 }
@@ -104,7 +114,7 @@ fn modifier(_ byte: u8) -> bool { byte == b'+' || byte == b'-' }
 
 /// Whether the name uses the Bogota proposal syntax or a named pin alias.
 pub fn is_bogota(_ name: MemSpan) -> bool {
-    if name == "hegota-devnet-0" || name == "bogota-eip8298" || name == "bogota-provisional" {
+    if name == "hegota-v0.1.0" || name == "hegota-devnet-0" || name == "bogota-eip8298" || name == "bogota-provisional" {
         return true
     }
     if !name.starts_with("bogota") && !name.starts_with("Bogota") { return false }
@@ -115,6 +125,8 @@ pub fn is_bogota(_ name: MemSpan) -> bool {
 pub fn parse(_ name: MemSpan) -> Result<MemBuffer, Fork> {
     if name == "osaka" || name == "Osaka" { return Result::Ok(Fork::Osaka) }
     if name == "amsterdam" || name == "Amsterdam" { return Result::Ok(Fork::Amsterdam) }
+    // The EIP numbers match devnet-0. Only the explicit revision selects the new verifier.
+    if name == "hegota-v0.1.0" { return Result::Ok(Fork::HegotaV010) }
     if name == "hegota-devnet-0" { return Result::Ok(Fork::HegotaDevnet0) }
     if name == "bogota-eip8298" { return Result::Ok(Fork::BogotaEip8298) }
     if name == "bogota-provisional" { return Result::Ok(Fork::BogotaProvisional) }
@@ -125,9 +137,9 @@ pub fn parse(_ name: MemSpan) -> Result<MemBuffer, Fork> {
             || name.starts_with("Osaka+") || name.starts_with("Osaka-")
             || name.starts_with("amsterdam+") || name.starts_with("amsterdam-")
             || name.starts_with("Amsterdam+") || name.starts_with("Amsterdam-") {
-            return Result::Err(format!("proposal edits require bogota; built: ", built_names(defaults)))
+            return Result::Err(format!("proposal edits require bogota; built: ", built_names(defaults, defaults)))
         }
-        return Result::Err(format!("unknown fork ", name, "; built: osaka, amsterdam, ", built_names(defaults)))
+        return Result::Err(format!("unknown fork ", name, "; built: osaka, amsterdam, ", built_names(defaults, defaults)))
     }
 
     var set = defaults
@@ -174,7 +186,7 @@ pub fn parse(_ name: MemSpan) -> Result<MemBuffer, Fork> {
     }
     let ssz = set & (1 << (proposal_index(12845).unwrap() as u256)) != 0
     if ssz {
-        for number in [8250 as u256, 12930, 12931, 12932] {
+        for number in [12930 as u256, 12931, 12932] {
             if set & (1 << (proposal_index(number).unwrap() as u256)) != 0 {
                 return Result::Err(format!("12845 is incompatible with ", number, " at the pinned revisions"))
             }
@@ -184,7 +196,7 @@ pub fn parse(_ name: MemSpan) -> Result<MemBuffer, Fork> {
     for pin in BUILT_PINS {
         if set == mask(pin) { return Result::Ok(pin) }
     }
-    Result::Err(format!("no built rule set for ", notation(set, defaults), "; built: ", built_names(defaults)))
+    Result::Err(format!("no built rule set for ", notation(set, defaults), "; built: ", built_names(defaults, set)))
 }
 
 #[test]
@@ -206,4 +218,20 @@ fn proposal_selection_explains_errors() {
     assert!(unknown.span().starts_with("unknown EIP-9999; known: "))
     let early = parse(format!("osaka+7906").span()).unwrap_err()
     assert!(early.span().starts_with("proposal edits require bogota"))
+}
+
+#[test]
+fn frame_activation_pin_selection_rejects_incompatible_revisions() {
+    assert!(parse(format!("hegota-v0.1.0").span()).unwrap().wire_byte() == 23)
+    assert!(parse(format!("hegota-devnet-0").span()).unwrap().wire_byte() == 2)
+    assert!(parse(format!("bogota+12930").span()).unwrap().wire_byte() == 16)
+    assert!(parse(format!("bogota+12907+12930").span()).unwrap().wire_byte() == 18)
+    assert!(parse(format!("bogota+12932+12930+12931").span()).unwrap().wire_byte() == 19)
+    assert!(parse(format!("bogota+8250+12930+12931+12932").span()).unwrap().wire_byte() == 22)
+    assert!(parse(format!("bogota+8250+12845").span()).unwrap().wire_byte() == 21)
+    assert!(parse(format!("bogota+12845").span()).unwrap().wire_byte() == 20)
+    assert!(parse(format!("bogota-8141+12930").span()).unwrap_err() == "12930 requires EIP-8141")
+    assert!(parse(format!("bogota+12930+12931").span()).unwrap_err() == "12931 and 12932 must be enabled together")
+    assert!(parse(format!("bogota+12931+12932").span()).unwrap_err() == "12931 and 12932 require 12930")
+    assert!(parse(format!("bogota+12930+12845").span()).unwrap_err() == "12845 is incompatible with 12930 at the pinned revisions")
 }

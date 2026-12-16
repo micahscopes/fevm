@@ -58,6 +58,14 @@ pub enum Fork {
     HegotaDevnet0 = 2,
     BogotaEip8298 = 3,
     BogotaProvisional = 4,
+    Pr12930 = 16,
+    Pr12907 = 17,
+    Pr12907And12930 = 18,
+    Pq40 = 19,
+    Pr12845 = 20,
+    Pr12845Keyed = 21,
+    Pq40Keyed = 22,
+    HegotaV010 = 23,
 }
 
 /// Host settings: the fork, limits and checks. `Config::osaka()` and

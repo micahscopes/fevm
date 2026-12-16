@@ -2,7 +2,7 @@ use std::env::Args
 use std::io::{Stdin, Stdout}
 pub use status::{ERR_REVERT, OK}
 pub use hex::{self, parse_hex_program}
-pub use fork::{Amsterdam, BogotaEip8298, BogotaProvisional, Fork, HegotaDevnet0, Osaka, Pq40, Pr12845, Pr12907, Pr12907And12930, Pr12930, Rules}
+pub use fork::{Amsterdam, BogotaEip8298, BogotaProvisional, Fork, HegotaDevnet0, Osaka, Pq40, Pr12845, Pr12845Keyed, Pq40Keyed, HegotaV010, Pr12907, Pr12907And12930, Pr12930, Rules}
 pub use fork_selection::{self}
 pub use fork::{
     ClaimSet, Eip4758At3dd83967, Eip7851At3e077bf4, Eip7906At25ac2920, Eip8141At2a8d5a46, Eip8141At4ac9c0fd,

@@ -1,0 +1,6 @@
+[ingot]
+name = "frame_proposal_dependencies"
+version = "0.1.0"
+
+[dependencies]
+fevm = { path = "../../ingots/evm" }
