@@ -249,6 +249,53 @@ fn traces_steps_and_calls() {
     assert_eq!(trace.calls[1].steps as usize, trace.steps.len());
 }
 
+fn decode_runtime(program: &str) -> Vec<u8> {
+    let (pairs, remainder) = program.as_bytes().as_chunks::<2>();
+    assert!(remainder.is_empty());
+    pairs
+        .iter()
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect()
+}
+
+#[test]
+fn compiled_recovery_across_transient_write() {
+    use fevm_client::Fork;
+    let programs = include_str!("../../conformance/recovery/runtime.txt");
+    assert_eq!(programs.lines().count(), 2);
+    let signer = Address([
+        0x2b, 0x5a, 0xd5, 0xc4, 0x79, 0x5c, 0x02, 0x65, 0x14, 0xf8, 0x31, 0x7c, 0x7a, 0x21, 0x5e,
+        0x21, 0x8d, 0xcc, 0xd6, 0xcf,
+    ]);
+    let mut recovered = word(0);
+    recovered[12..].copy_from_slice(&signer.0);
+    for (pipeline, program) in ["legacy", "via-ir"].into_iter().zip(programs.lines()) {
+        let runtime = decode_runtime(program);
+        for fork in [Fork::Amsterdam, Fork::HegotaDevnet0, Fork::HegotaV010] {
+            let mut session = session();
+            session
+                .configure(&Config {
+                    fork,
+                    ..Config::amsterdam()
+                })
+                .unwrap();
+            session.set_code(signer, &runtime).unwrap();
+            let first = if fork == Fork::Amsterdam {
+                recovered.clone()
+            } else {
+                word(0)
+            };
+            let expected = [first, recovered.clone()].concat();
+            // A second transaction must start without the previous voucher.
+            for nonce in 0..2 {
+                let result = session.transact(&tx(Some(signer), nonce, &[])).unwrap();
+                assert!(result.succeeded(), "{pipeline} {fork:?} {result:?}");
+                assert_eq!(result.output, expected, "{pipeline} {fork:?} {nonce}");
+            }
+        }
+    }
+}
+
 #[test]
 fn compiled_code_adoption() {
     let programs = include_str!("../../conformance/adoption/runtime.txt");
@@ -263,11 +310,7 @@ fn compiled_code_adoption() {
             .unwrap();
         let target = Address::from(0x4000);
         let source = Address::from(0x1234);
-        let runtime: Vec<_> = program
-            .as_bytes()
-            .chunks_exact(2)
-            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-            .collect();
+        let runtime = decode_runtime(program);
         session.set_code(target, &runtime).unwrap();
         let run = [0xc0, 0x40, 0x62, 0x26];
         let missing = session.transact(&tx(Some(target), 0, &run)).unwrap();

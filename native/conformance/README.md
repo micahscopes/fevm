@@ -473,6 +473,29 @@ native/conformance/adoption/check native/out/adoption
 cargo test --manifest-path native/client/Cargo.toml --test session compiled_code_adoption
 ```
 
+## Recovery across a transient write
+
+The [recovery contract](recovery/Recovery.sol) reads the same Solidity
+constant before and after storing a voucher for its signature. Amsterdam
+returns the signer twice. Under Hegotá devnet-0 and v0.1.0 the first
+recovery returns zero and the second returns the signer. The test repeats
+the transaction to check that the voucher expires.
+
+Set `FEVM_BIN` as above. The session test uses the runtime bytecode from
+both optimized Classic Solidity pipelines. To reproduce the two lines with
+the experimental compiler at `7ff586f21`, run the following in Bash.
+
+```bash
+src=native/conformance/recovery
+for pipeline in legacy ir; do
+    flags=()
+    if [[ $pipeline == ir ]]; then flags+=(--via-ir); fi
+    "$CLASSIC" --experimental --evm-version bogota --optimize --no-cbor-metadata \
+        "${flags[@]}" --bin-runtime "$src/Recovery.sol" | tail -n 1
+done | diff -u "$src/runtime.txt" -
+cargo test --manifest-path native/client/Cargo.toml --test session compiled_recovery_across_transient_write
+```
+
 ## Raw transaction vectors
 
 The EthLib copy of the execution-specs transaction tests contains vectors
