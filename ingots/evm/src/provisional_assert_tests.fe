@@ -151,6 +151,7 @@ fn provisional_fork_rules_and_opcode_gating() {
     tx0.set_frame_context(FrameContext {
         tx: make_tx(sender: 0x1000, nonce: 0, frames: pframes, max_fee: 0, max_priority: 0),
         sig_hash: 0x1234, legacy_nonce: 0, max_cost: 0, index: 0, receipts: MemVec::new(), events: LogBuffer::new(),
+        sig_hash_tail: 0,
     })
     core::assert(run_vm<HegotaDevnet0>(txtrace_ops, call, mut tx0, pool: 0).status == ERR_INVALID_OPCODE)
     core::assert(run_vm<HegotaDevnet0>(evcopy_ops, call, mut tx0, pool: 0).status == ERR_INVALID_OPCODE)
@@ -497,6 +498,7 @@ fn provisional_txtrace_all_27_params_and_bounds() {
     st.set_frame_context(FrameContext {
         tx: make_tx(sender: 0x1000, nonce: 0, frames: aframes, max_fee: 0, max_priority: 0),
         sig_hash: 0, legacy_nonce: 0, max_cost: 999, index: 0, receipts: MemVec::new(), events: evs,
+        sig_hash_tail: 0,
     })
     core::assert(st.tx_trace(param: 0x1a, index: 0).unwrap().unwrap() == 0)
     core::assert(st.tx_trace(param: 0x19, index: 0).unwrap().unwrap() == 999)
@@ -538,6 +540,7 @@ fn provisional_eventdatacopy_ranges_and_bounds() {
     st.set_frame_context(FrameContext {
         tx: make_tx(sender: 0x1000, nonce: 0, frames, max_fee: 0, max_priority: 0),
         sig_hash: 0, legacy_nonce: 0, max_cost: 0, index: 0, receipts: MemVec::new(), events: evs,
+        sig_hash_tail: 0,
     })
     let call = CallEnv {
         address: 0x3000, caller: 0xaa, origin: 0xaa, callvalue: 0,

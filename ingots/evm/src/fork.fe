@@ -24,6 +24,7 @@ pub enum Fork {
     Pr12930,
     Pr12907,
     Pr12907And12930,
+    Pq40,
 }
 
 impl Copy for Fork {}
@@ -37,6 +38,7 @@ const FORK_BOGOTA_PROVISIONAL: u8 = 4
 const FORK_PR_12930: u8 = 16
 const FORK_PR_12907: u8 = 17
 const FORK_PR_12907_AND_12930: u8 = 18
+const FORK_PQ40: u8 = 19
 
 impl Fork {
     /// The selector stored in session requests and native test cases.
@@ -50,6 +52,7 @@ impl Fork {
             Fork::Pr12930 => FORK_PR_12930,
             Fork::Pr12907 => FORK_PR_12907,
             Fork::Pr12907And12930 => FORK_PR_12907_AND_12930,
+            Fork::Pq40 => FORK_PQ40,
         }
     }
 
@@ -64,6 +67,7 @@ impl Fork {
             FORK_PR_12930 => Option::Some(Fork::Pr12930),
             FORK_PR_12907 => Option::Some(Fork::Pr12907),
             FORK_PR_12907_AND_12930 => Option::Some(Fork::Pr12907And12930),
+            FORK_PQ40 => Option::Some(Fork::Pq40),
             _ => Option::None,
         }
     }
@@ -78,6 +82,7 @@ impl Fork {
             Fork::Pr12930 => Pr12930::EIP_IDS,
             Fork::Pr12907 => Pr12907::EIP_IDS,
             Fork::Pr12907And12930 => Pr12907And12930::EIP_IDS,
+            Fork::Pq40 => Pq40::EIP_IDS,
         }
     }
 
@@ -93,6 +98,7 @@ impl Fork {
             Fork::Pr12930 => 2,
             Fork::Pr12907 => 2,
             Fork::Pr12907And12930 => 2,
+            Fork::Pq40 => 2,
         }
     }
 
@@ -110,6 +116,7 @@ impl Fork {
             Fork::Pr12930 => proposal_settings<Pr12930>(),
             Fork::Pr12907 => proposal_settings<Pr12907>(),
             Fork::Pr12907And12930 => proposal_settings<Pr12907And12930>(),
+            Fork::Pq40 => proposal_settings<Pq40>(),
         }
     }
 
@@ -201,10 +208,14 @@ pub trait Rules {
     const FRAME_TX: bool = false
     // EIPs PR #12930: length-prefixed proof claims and memory-form HASCLAIM.
     const VARIABLE_CLAIMS: bool = false
+    const WIDE_SIGNING: bool = false
+    const PQ40_VERIFIER: bool = false
     const VERIFY_ONLY_APPROVAL: bool = false
     const MODERN_FRAME_VERIFIERS: bool = false
     const FRAME_DEPENDENCIES: u8 =
-        1 / (if (!Self::VARIABLE_CLAIMS || Self::MODERN_FRAME_VERIFIERS)
+        1 / (if Self::WIDE_SIGNING == Self::PQ40_VERIFIER
+            && (!Self::WIDE_SIGNING || Self::VARIABLE_CLAIMS)
+            && (!Self::VARIABLE_CLAIMS || Self::MODERN_FRAME_VERIFIERS)
             && (!(Self::TX_ASSERTIONS || Self::VERIFY_ONLY_APPROVAL) || Self::FRAME_TX) { 1 } else { 0 })
     // EIP-8141: the length in bytes of a leanSPHINCS signature, which the verifier at 0x81a3
     // checks. The parameters of the scheme are not final.
@@ -256,6 +267,8 @@ pub trait Proposal {
     const EIP: u16
     const FRAME_TX: bool = false
     const VARIABLE_CLAIMS: bool = false
+    const WIDE_SIGNING: bool = false
+    const PQ40_VERIFIER: bool = false
     const VERIFY_ONLY_APPROVAL: bool = false
     const MODERN_FRAME_VERIFIERS: bool = false
     const LEANSPHINCS_SIGNATURE_LENGTH: usize = 0
@@ -341,13 +354,17 @@ impl<P: Proposal, R: Rules> Rules for With<P, R> {
 
     const FRAME_TX: bool = P::FRAME_TX || R::FRAME_TX
     const VARIABLE_CLAIMS: bool = P::VARIABLE_CLAIMS || R::VARIABLE_CLAIMS
+    const WIDE_SIGNING: bool = P::WIDE_SIGNING || R::WIDE_SIGNING
+    const PQ40_VERIFIER: bool = P::PQ40_VERIFIER || R::PQ40_VERIFIER
     const VERIFY_ONLY_APPROVAL: bool = P::VERIFY_ONLY_APPROVAL || R::VERIFY_ONLY_APPROVAL
     const MODERN_FRAME_VERIFIERS: bool = P::MODERN_FRAME_VERIFIERS || R::MODERN_FRAME_VERIFIERS
     // The merged value is zero or equal to one of the inputs, so it fits their type.
-    const LEANSPHINCS_SIGNATURE_LENGTH: usize =
+    const LEANSPHINCS_SIGNATURE_LENGTH: usize = if Self::PQ40_VERIFIER { 6772 } else {
         merge_value(P::LEANSPHINCS_SIGNATURE_LENGTH as u256, R::LEANSPHINCS_SIGNATURE_LENGTH as u256).downcast_truncate()
-    const LEANSPHINCS_VERIFICATION_GAS: u64 =
+    }
+    const LEANSPHINCS_VERIFICATION_GAS: u64 = if Self::PQ40_VERIFIER { 23500 } else {
         merge_value(P::LEANSPHINCS_VERIFICATION_GAS as u256, R::LEANSPHINCS_VERIFICATION_GAS as u256).downcast_truncate()
+    }
     const SETCODEFROM: bool = P::SETCODEFROM || R::SETCODEFROM
     const SETSELFDELEGATE: bool = P::SETSELFDELEGATE || R::SETSELFDELEGATE
     const SETSELFDELEGATE_ACCESS_GAS: u64 =
@@ -507,6 +524,20 @@ impl Proposal for Pr12930AtF052d78b {
     const VARIABLE_CLAIMS: bool = true
 }
 
+/// EIPs PR #12931 at 3930777c, 40-byte signing hash.
+pub struct Pr12931At3930777c {}
+impl Proposal for Pr12931At3930777c {
+    const EIP: u16 = 12931
+    const WIDE_SIGNING: bool = true
+}
+
+/// EIPs PR #12932 at ee55b436, leanSPHINCS signs 40-byte messages.
+pub struct Pr12932AtEe55b436 {}
+impl Proposal for Pr12932AtEe55b436 {
+    const EIP: u16 = 12932
+    const PQ40_VERIFIER: bool = true
+}
+
 /// EIPs PR #12907 at 81110233, approval scope flags are valid only in VERIFY.
 pub struct Pr12907At81110233 {}
 impl Proposal for Pr12907At81110233 {
@@ -535,6 +566,10 @@ pub type Pr12930 = VariableClaimBase<{Fork::Pr12930}>
 
 pub type Pr12907 = With<Pr12907At81110233, HegotaBase<{Fork::Pr12907}>>
 pub type Pr12907And12930 = With<Pr12907At81110233, VariableClaimBase<{Fork::Pr12907And12930}>>
+
+/// The paired wide-signing and 40-byte verifier revision.
+pub type Pq40 =
+    With<Pr12932AtEe55b436, With<Pr12931At3930777c, VariableClaimBase<{Fork::Pq40}>>>
 
 /// The draft execution scope using EIP-8298 in place of EIP-7851.
 pub type BogotaEip8298 =

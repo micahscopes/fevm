@@ -6,7 +6,7 @@ use ingot::state::{ECDSA_DISABLED_BIT, StorageKey, address_word, indicator}
 use swisstable::SwissTable
 use core::ops::{WrappingAdd, WrappingMul, WrappingSub}
 use ingot::constants::STACK_LIMIT
-use ingot::fork::{Amsterdam, BogotaEip8298, BogotaProvisional, Pr12907, Pr12907And12930, Pr12930, Fork, HegotaDevnet0, Osaka, Rules, validate_proposals}
+use ingot::fork::{Amsterdam, BogotaEip8298, BogotaProvisional, Pr12907, Pr12907And12930, Pq40, Pr12930, Fork, HegotaDevnet0, Osaka, Rules, validate_proposals}
 use ingot::frame::{
     APPROVE_EXECUTION, APPROVE_NONE, APPROVE_PAYMENT, APPROVE_SCOPE_MASK, FRAME_MODE_ASSERT,
     MAX_VARIABLE_CLAIM_LEN, MIN_VARIABLE_CLAIM_LEN, is_impure_opcode, is_system_contract, load_word_padded,
@@ -1429,6 +1429,7 @@ impl Vm {
             Fork::Pr12930 => self.run_root<Pr12930>(program, calldata, call, block, mut state, mut tracer, creates: false),
             Fork::Pr12907 => self.run_root<Pr12907>(program, calldata, call, block, mut state, mut tracer, creates: false),
             Fork::Pr12907And12930 => self.run_root<Pr12907And12930>(program, calldata, call, block, mut state, mut tracer, creates: false),
+            Fork::Pq40 => self.run_root<Pq40>(program, calldata, call, block, mut state, mut tracer, creates: false),
         }
     }
 

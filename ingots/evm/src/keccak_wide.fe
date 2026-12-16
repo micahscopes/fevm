@@ -1,0 +1,31 @@
+// EIPs PR #12931 uses the first five lanes of the Ethereum Keccak sponge.
+// The first four lanes are also the ordinary Keccak-256 output.
+use core::MemSpan
+use core::num::swap_bytes
+use keccak::permutation::permute
+
+const RATE: usize = 136
+
+pub(ingot) fn signing_hash(_ input: MemSpan) -> (u256, u64) {
+    var state: [u64; 25] = [0; 25]
+    var offset: usize = 0
+    while input.len() - offset >= RATE {
+        for lane in 0..17 {
+            state[lane] ^= input.read_le<u64>(offset + lane * 8)
+        }
+        permute(mut state)
+        offset += RATE
+    }
+    let tail = input.len() - offset
+    for i in 0..tail {
+        state[i / 8] ^= (input[offset + i] as u64) << ((i % 8) * 8).downcast_unchecked()
+    }
+    state[tail / 8] ^= (1 as u64) << ((tail % 8) * 8).downcast_unchecked()
+    state[16] ^= 0x8000000000000000
+    permute(mut state)
+    let first = ((swap_bytes(state[0]) as u256) << 192)
+        | ((swap_bytes(state[1]) as u256) << 128)
+        | ((swap_bytes(state[2]) as u256) << 64)
+        | swap_bytes(state[3]) as u256
+    (first, swap_bytes(state[4]))
+}

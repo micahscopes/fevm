@@ -2,7 +2,7 @@ use core::{MemBuffer, MemSpan, Option}
 use ingot::fork::{
     Eip4758At3dd83967, Eip7851At3e077bf4, Eip7906At25ac2920, Eip8141At4ac9c0fd,
     Eip8151At78597b80, Eip8250At247fb3ff, Eip8253At0cc66cb8, Eip8272At5e32ce9a,
-    Eip8298At43032fdb, Eip8483At05c188b0, Fork, Pr12907At81110233, Pr12930AtF052d78b, Proposal,
+    Eip8298At43032fdb, Eip8483At05c188b0, Fork, Pr12907At81110233, Pr12930AtF052d78b, Pr12931At3930777c, Pr12932AtEe55b436, Proposal,
 }
 use std::io::Display
 use std::text
@@ -14,16 +14,17 @@ const fn proposal<P: Proposal>() -> ProposalInfo {
 }
 
 // The known revisions, in EIP number order for printing sets.
-const PROPOSALS: [ProposalInfo; 12] = [
+const PROPOSALS: [ProposalInfo; 14] = [
     proposal<Eip4758At3dd83967>(), proposal<Eip7851At3e077bf4>(), proposal<Eip7906At25ac2920>(),
     proposal<Eip8141At4ac9c0fd>(), proposal<Eip8151At78597b80>(), proposal<Eip8250At247fb3ff>(),
     proposal<Eip8253At0cc66cb8>(), proposal<Eip8272At5e32ce9a>(), proposal<Eip8298At43032fdb>(),
     proposal<Eip8483At05c188b0>(), proposal<Pr12907At81110233>(), proposal<Pr12930AtF052d78b>(),
+    proposal<Pr12931At3930777c>(), proposal<Pr12932AtEe55b436>(),
 ]
 
-const BUILT_PINS: [Fork; 6] = [
+const BUILT_PINS: [Fork; 7] = [
     Fork::HegotaDevnet0, Fork::BogotaEip8298, Fork::BogotaProvisional,
-    Fork::Pr12930, Fork::Pr12907, Fork::Pr12907And12930,
+    Fork::Pr12930, Fork::Pr12907, Fork::Pr12907And12930, Fork::Pq40,
 ]
 
 fn mask(_ fork: Fork) -> u256 {
@@ -162,6 +163,14 @@ pub fn parse(_ name: MemSpan) -> Result<MemBuffer, Fork> {
                 return Result::Err(format!(number, " requires EIP-8141"))
             }
         }
+    }
+    let wide_signing = set & (1 << (proposal_index(12931).unwrap() as u256)) != 0
+    let verifier_40 = set & (1 << (proposal_index(12932).unwrap() as u256)) != 0
+    if wide_signing != verifier_40 {
+        return Result::Err(format!("12931 and 12932 must be enabled together"))
+    }
+    if wide_signing && set & (1 << (proposal_index(12930).unwrap() as u256)) == 0 {
+        return Result::Err(format!("12931 and 12932 require 12930"))
     }
     check_opcodes(set, defaults)?
     for pin in BUILT_PINS {

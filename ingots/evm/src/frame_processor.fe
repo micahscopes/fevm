@@ -3,7 +3,8 @@
 // FrameInclusion.lean and FrameProcess.lean, with EIP-8246 SELFDESTRUCT
 // settlement aligned to EIP-8141).
 use core::{MemBuffer, MemSpan, MemVec, Option, Result}
-use fevm_precompiles::is_precompile
+use core::num::swap_bytes
+use fevm_precompiles::{is_precompile, leansphincs_compact}
 use ingot::fork::Rules
 use ingot::frame::{
     APPROVE_EXECUTION,
@@ -24,6 +25,7 @@ use ingot::frame::{
     FrameReceiptHeader,
     FrameTx,
     FrameValidation,
+    LEANSPHINCS_VERIFIER,
     MAX_FRAMES,
     MAX_NONCE_SEQ,
     NONCE_MANAGER,
@@ -204,8 +206,23 @@ fn prove_claim<F: Rules, S: StateSource, T: Tracer>(
     let Option::Some(ref ctx) = tx.frame_context() else { return Result::Ok(false) }
     let data = ctx.tx.frames[index].data.span()
     let Option::Some(layout) = proof_claim_layout<F>(data) else { return Result::Ok(false) }
-    let substitute = layout.uses_sig_hash(data)
+    let substitute = layout.uses_sig_hash<F>(data)
     if protocol {
+        if F::PQ40_VERIFIER && target == LEANSPHINCS_VERIFIER {
+            if gas < F::LEANSPHINCS_VERIFICATION_GAS || layout.key_len() != 40 || layout.message_len() != 40 {
+                return Result::Ok(false)
+            }
+            let public_key = data.slice(offset: layout.key_start, len: layout.key_len())
+            let signature = data.slice(offset: layout.end, len: data.len() - layout.end)
+            if !substitute {
+                let message = data.slice(offset: layout.message_start, len: layout.message_len())
+                return Result::Ok(leansphincs_compact::verify_160(public_key, message, signature))
+            }
+            let Option::Some(var message) = MemBuffer::try_new(40) else { return Result::Err(ERR_HOST_ALLOCATION) }
+            message.write_word(offset: 0, value: ctx.sig_hash)
+            message.write_le<u64>(offset: 32, value: swap_bytes(ctx.sig_hash_tail))
+            return Result::Ok(leansphincs_compact::verify_160(public_key, message: message.span(), signature))
+        }
         if layout.message_len() != 32 { return Result::Ok(false) }
         let message = if substitute { ctx.sig_hash } else { claim_word(data, layout.message_start) }
         let proof = data.slice(offset: layout.end, len: data.len() - layout.end)
@@ -220,7 +237,12 @@ fn prove_claim<F: Rules, S: StateSource, T: Tracer>(
     let Option::Some(var input_buf) = MemBuffer::try_from_span(data) else {
         return Result::Err(ERR_HOST_ALLOCATION)
     }
-    if substitute { input_buf.write_word(offset: layout.message_start, value: ctx.sig_hash) }
+    if substitute {
+        input_buf.write_word(offset: layout.message_start, value: ctx.sig_hash)
+        if layout.message_len() == 40 {
+            input_buf.write_le<u64>(offset: layout.message_start + 32, value: swap_bytes(ctx.sig_hash_tail))
+        }
+    }
     let calldata = InputData::new(input_buf, status: OK)
     let checkpoint = tx.checkpoint(is_static: true)
     let call = CallEnv {
@@ -662,6 +684,7 @@ pub(ingot) fn apply_frame<F: Rules, S: StateSource, T: Tracer>(
     tx.set_frame_context(FrameContext {
         tx: cloned_tx,
         sig_hash: included.validation.sig_hash,
+        sig_hash_tail: included.validation.sig_hash_tail,
         legacy_nonce,
         max_cost: included.fees.max_cost,
         index: 0,

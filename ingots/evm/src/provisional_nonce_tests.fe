@@ -438,6 +438,7 @@ fn provisional_keyed_nonces_txparam_bal_cold_access_and_txtrace() {
     st_bog.set_frame_context(FrameContext {
         tx: make_keyed_tx(sender, nonce_keys: MemVec::new(), nonce: 0, frames: f_bog, max_fee: 0, max_priority: 0),
         sig_hash: 0, legacy_nonce: 7, max_cost: 0, index: 0, receipts: MemVec::new(), events: LogBuffer::new(),
+        sig_hash_tail: 0,
     })
     let call_bog = CallEnv {
         address: sender, caller: 0xaa, origin: 0xaa, callvalue: 0,

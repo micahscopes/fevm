@@ -2132,7 +2132,7 @@ fn frame_tx_default_code_set_delegate_reverts_halts_and_fallthrough() {
         var tx = Transaction::new(world, sender: PRIV1_ADDRESS, destination: PRIV1_ADDRESS, coinbase: 0,
                                   config: Config::hegota_devnet_0(), buffers: Buffers::new())
         tx.set_frame_context(FrameContext {
-            tx: tx_obj, sig_hash, legacy_nonce: 0, max_cost: 0, index: 2,
+            tx: tx_obj, sig_hash, sig_hash_tail: 0, legacy_nonce: 0, max_cost: 0, index: 2,
             receipts: MemVec::new(), events: LogBuffer::new(),
         })
         core::assert(tx.set_sender_approved() == OK)

@@ -13,6 +13,7 @@ use ingot::block::{
 pub use ingot::block::{PQ_BUILDER_REGISTRATION_REQUEST, PQ_VALIDATOR_REGISTRATION_REQUEST}
 use ingot::constants::MAX_U256
 use ingot::fork::{HegotaDevnet0, Rules}
+use ingot::keccak_wide
 use ingot::logs::LogBuffer
 use ingot::processor::{GAS_PER_BLOB, MAX_BLOBS_PER_TX}
 use ingot::state::address_word
@@ -138,6 +139,7 @@ pub const TXPARAM_MAX_PRIORITY_FEE_PER_GAS: u8 = 0x03
 pub const TXPARAM_MAX_FEE: u8 = 0x04
 pub const TXPARAM_BLOB_COUNT: u8 = 0x07
 pub const TXPARAM_SIG_HASH: u8 = 0x08
+pub const TXPARAM_SIG_HASH_LAST32: u8 = 0x10
 pub const TXPARAM_FRAME_COUNT: u8 = 0x09
 pub const TXPARAM_CURRENT_FRAME_INDEX: u8 = 0x0a
 pub const TXPARAM_STATE_GAS_LEFT: u8 = 0x0b
@@ -299,8 +301,13 @@ impl Copy for ClaimLayout {}
 impl ClaimLayout {
     pub fn key_len(self) -> usize { self.message_start - self.key_start }
     pub fn message_len(self) -> usize { self.end - self.message_start }
-    pub fn uses_sig_hash(self, _ data: MemSpan) -> bool {
-        self.message_len() == 32 && claim_word(data, self.message_start) == 0
+    pub fn uses_sig_hash<F: Rules>(self, _ data: MemSpan) -> bool {
+        let len = self.message_len()
+        if len != 32 && !(F::WIDE_SIGNING && len == 40) { return false }
+        for i in self.message_start..self.end {
+            if data[i] != 0 { return false }
+        }
+        true
     }
 }
 
@@ -568,6 +575,7 @@ impl TransactionDiff {
 pub struct FrameContext {
     pub tx: FrameTx,
     pub sig_hash: u256,
+    pub sig_hash_tail: u64,
     pub legacy_nonce: u256,
     pub max_cost: u256,
     pub index: usize,
@@ -588,6 +596,9 @@ impl FrameContext {
 
     /// EIP-8141 / EIP-8250 TXPARAM (0xb0) lookup (matching FrameContext.lean `txParam`).
     pub fn tx_param<F: Rules>(self, pool: u64, param: u256) -> Option<u256> {
+        if F::WIDE_SIGNING && param == TXPARAM_SIG_HASH_LAST32 as u256 {
+            return Option::Some((self.sig_hash << 64) | self.sig_hash_tail as u256)
+        }
         let max_param: u256 = if F::KEYED_NONCES { TXPARAM_NONCE_KEY_0 as u256 } else { TXPARAM_STATE_GAS_LEFT as u256 }
         if param > max_param { return Option::None }
         let id: u8 = param.downcast_unchecked()
@@ -671,7 +682,7 @@ impl FrameContext {
             let data = frame.data.span()
             let Option::Some(layout) = proof_claim_layout<F>(data) else { continue }
             if layout.key_len() != 32 || layout.message_len() != 32 { continue }
-            let msg = if layout.uses_sig_hash(data) { self.sig_hash } else { claim_word(data, layout.message_start) }
+            let msg = if layout.uses_sig_hash<F>(data) { self.sig_hash } else { claim_word(data, layout.message_start) }
             if claim_word(data, layout.key_start) == key && msg == message { return true }
         }
         false
@@ -686,10 +697,15 @@ impl FrameContext {
             let Option::Some(layout) = proof_claim_layout<F>(data) else { continue }
             if claim.len() != layout.end { continue }
             var matches = true
-            let substitute = layout.uses_sig_hash(data)
+            let substitute = layout.uses_sig_hash<F>(data)
             for j in 0..layout.end {
                 let byte = if substitute && j >= layout.message_start {
-                    (self.sig_hash >> ((layout.end - 1 - j) * 8) as u256).downcast_truncate()
+                    let index = j - layout.message_start
+                    if index < 32 {
+                        (self.sig_hash >> ((31 - index) * 8) as u256).downcast_truncate()
+                    } else {
+                        (self.sig_hash_tail >> ((39 - index) * 8).downcast_unchecked()).downcast_truncate()
+                    }
                 } else {
                     data[j]
                 }
@@ -1053,6 +1069,13 @@ impl FrameTx {
         Option::Some(keccak256_word(encoded.span()))
     }
 
+    /// First 32 signing bytes as a word, followed by the last eight bytes, big-endian.
+    pub fn sig_hash_40<F: Rules>(self) -> Option<(u256, u64)> {
+        if !F::WIDE_SIGNING { return Option::None }
+        let encoded = encode_frame_tx_body<F>(self, elide_proof: true)?
+        Option::Some(keccak_wide::signing_hash(encoded.span()))
+    }
+
     /// EIP-8141 witness hash: keccak256 of concatenated keccak256(proof) for each PROOF frame.
     pub fn witness_hash(self) -> u256 {
         self.witness_hash_for<HegotaDevnet0>().unwrap_or(default: 0)
@@ -1232,6 +1255,7 @@ pub struct FrameValidation {
     pub standard_gas_limit: u128,
     pub max_gas: u128,
     pub sig_hash: u256,
+    pub sig_hash_tail: u64,
 }
 impl Copy for FrameValidation {}
 
@@ -1338,7 +1362,15 @@ pub fn validate_frame_tx<F: Rules>(_ tx: FrameTx, chain_id: u256, _ config: Conf
             seen_expiry = true
         }
     }
-    let Option::Some(sig_hash) = tx.sig_hash<F>() else { return Result::Err(-1) }
+    let signing = if F::WIDE_SIGNING {
+        tx.sig_hash_40<F>()
+    } else {
+        match tx.sig_hash<F>() {
+            Option::Some(word) => Option::Some((word, 0)),
+            Option::None => Option::None,
+        }
+    }
+    let Option::Some((sig_hash, sig_hash_tail)) = signing else { return Result::Err(-1) }
     let Option::Some(intrinsic) = frame_intrinsic_gas_for<F>(tx) else { return Result::Err(-1) }
     let exec_plus_limits = intrinsic.execution + exec_limits
     let capped = if exec_plus_limits > intrinsic.calldata_floor { exec_plus_limits } else { intrinsic.calldata_floor }
@@ -1355,6 +1387,7 @@ pub fn validate_frame_tx<F: Rules>(_ tx: FrameTx, chain_id: u256, _ config: Conf
         standard_gas_limit,
         max_gas,
         sig_hash,
+        sig_hash_tail,
     })
 }
 

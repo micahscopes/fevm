@@ -267,7 +267,7 @@ impl Config {
             Fork::HegotaDevnet0 => Self::hegota_devnet_0(),
             Fork::BogotaEip8298 => Self::bogota_eip8298(),
             Fork::BogotaProvisional => Self::bogota_provisional(),
-            Fork::Pr12930 | Fork::Pr12907 | Fork::Pr12907And12930 => {
+            Fork::Pr12930 | Fork::Pr12907 | Fork::Pr12907And12930 | Fork::Pq40 => {
                 var config = Self::hegota_devnet_0()
                 config.fork = fork
                 config

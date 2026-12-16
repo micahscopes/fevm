@@ -14,22 +14,50 @@ pub const MSG_LEN: usize = 36
 pub const SIGNATURE_LEN: usize = 5646
 pub const PROOF_LEN: usize = PK_LEN + SIGNATURE_LEN
 
-const HASH_LEN: usize = 18
+pub const PK_LEN_160: usize = 40
+pub const MSG_LEN_160: usize = 40
+pub const SIGNATURE_LEN_160: usize = 6772
+
 const ADRS_LEN: usize = 22
 const COUNTER_LEN: usize = 4
-const FORS_TREES: usize = 16
 const FORS_HEIGHT: usize = 10
-const FORS_OPENING_LEN: usize = HASH_LEN + FORS_HEIGHT * HASH_LEN // 198
-const CHAINS: usize = 36
-const TARGET_SUM: u32 = 340
-
 const BOTTOM_HEIGHT: usize = 5
 const MIDDLE_HEIGHT: usize = 5
-const TOP_HEIGHT: usize = 18
 
-const BOTTOM_OFFSET: usize = HASH_LEN + FORS_TREES * FORS_OPENING_LEN // 3186
-const MIDDLE_OFFSET: usize = BOTTOM_OFFSET + COUNTER_LEN + CHAINS * HASH_LEN + BOTTOM_HEIGHT * HASH_LEN // 3928
-const TOP_OFFSET: usize = MIDDLE_OFFSET + COUNTER_LEN + CHAINS * HASH_LEN + MIDDLE_HEIGHT * HASH_LEN // 4670
+trait Parameters {
+    const HASH_LEN: usize
+    const FORS_TREES: usize
+    const TARGET_SUM: usize
+    const TOP_HEIGHT: usize
+    const TREE_SHIFT: u256
+    const LEAF_SHIFT: u256
+
+    const FORS_OPENING_LEN: usize = Self::HASH_LEN * (1 + FORS_HEIGHT)
+    const CHAINS: usize = 2 * Self::HASH_LEN
+    const BOTTOM_OFFSET: usize = Self::HASH_LEN + Self::FORS_TREES * Self::FORS_OPENING_LEN
+    const MIDDLE_OFFSET: usize = Self::BOTTOM_OFFSET + COUNTER_LEN + (Self::CHAINS + BOTTOM_HEIGHT) * Self::HASH_LEN
+    const TOP_OFFSET: usize = Self::MIDDLE_OFFSET + COUNTER_LEN + (Self::CHAINS + MIDDLE_HEIGHT) * Self::HASH_LEN
+}
+
+struct Parameters144 {}
+impl Parameters for Parameters144 {
+    const HASH_LEN: usize = 18
+    const FORS_TREES: usize = 16
+    const TARGET_SUM: usize = 340
+    const TOP_HEIGHT: usize = 18
+    const TREE_SHIFT: u256 = 72
+    const LEAF_SHIFT: u256 = 64
+}
+
+struct Parameters160 {}
+impl Parameters for Parameters160 {
+    const HASH_LEN: usize = 20
+    const FORS_TREES: usize = 17
+    const TARGET_SUM: usize = 375
+    const TOP_HEIGHT: usize = 20
+    const TREE_SHIFT: u256 = 48
+    const LEAF_SHIFT: u256 = 40
+}
 
 // FIPS 205 framing of a message under the parameter-set context:
 // 0x00 || 0x28 || "leanSPHINCS:n18:h5.5.18:k16a10w16v36T340".
@@ -41,6 +69,12 @@ const FRAME: [u8; 42] = [
     b'k', b'1', b'6', b'a', b'1', b'0', b'w', b'1', b'6', b'v', b'3', b'6', b'T', b'3', b'4', b'0',
 ]
 
+// FIPS 205 framing of the parameter set at lean-sphincs 27c690a.
+const FRAME_160: [u8; 20] = [
+    0x00, 0x12, b'l', b'e', b'a', b'n', b'S', b'P', b'H', b'I', b'N', b'C', b'S', b':',
+    b'1', b'6', b'0', b'-', b'v', b'1',
+]
+
 // Address types (FIPS 205 Section 4.2 + WOTS+C encoding).
 const WOTS_HASH: u256 = 0
 const WOTS_PK: u256 = 1
@@ -49,7 +83,7 @@ const FORS_TREE: u256 = 3
 const FORS_ROOTS: u256 = 4
 const WOTS_ENC: u256 = 7
 
-// 18-byte hash packed big-endian in the low 144 bits of u256.
+// A hash packed big-endian in the low bytes of a word.
 type Hash = u256
 
 // 22-byte compressed address (FIPS 205 ADRSc) packed big-endian in the low 176 bits of u256:
@@ -68,11 +102,16 @@ impl Adrs {
     }
 }
 
-fn read_hash(_ bytes: MemSpan, _ offset: usize) -> Hash {
+fn read_hash<P: Parameters>(_ bytes: MemSpan, _ offset: usize) -> Hash {
     let hi = swap_bytes(bytes.read_le<u64>(offset)) as u256
     let mid = swap_bytes(bytes.read_le<u64>(offset + 8)) as u256
     let lo = ((bytes[offset + 16] as u256) << 8) | (bytes[offset + 17] as u256)
-    (hi << 80) | (mid << 16) | lo
+    let word = (hi << 64) | mid
+    if P::HASH_LEN == 18 {
+        (word << 16) | lo
+    } else {
+        (word << 32) | (lo << 16) | ((bytes[offset + 18] as u256) << 8) | bytes[offset + 19] as u256
+    }
 }
 
 fn read_u32_be(_ sig: MemSpan, _ offset: usize) -> u32 {
@@ -82,83 +121,70 @@ fn read_u32_be(_ sig: MemSpan, _ offset: usize) -> u32 {
         | (sig[offset + 3] as u32)
 }
 
-fn hash_begin(_ seed: Hash, _ adrs: Adrs) -> Keccak256 {
+fn hash_begin<P: Parameters>(_ seed: Hash, _ adrs: Adrs) -> Keccak256 {
     var h = Keccak256::new()
-    h.update_word(seed, len: HASH_LEN)
+    h.update_word(seed, len: P::HASH_LEN)
     h.update_word(adrs.word, len: ADRS_LEN)
     h
 }
 
-fn finish_hash(_ h: own Keccak256) -> Hash {
-    h.finish_word() >> 112
+fn finish_hash<P: Parameters>(_ h: own Keccak256) -> Hash {
+    h.finish_word() >> ((32 - P::HASH_LEN) * 8) as u256
 }
 
-fn hash1(_ seed: Hash, _ adrs: Adrs, _ value: Hash) -> Hash {
-    var h = hash_begin(seed, adrs)
-    h.update_word(value, len: HASH_LEN)
-    finish_hash(h)
+fn hash1<P: Parameters>(_ seed: Hash, _ adrs: Adrs, _ value: Hash) -> Hash {
+    var h = hash_begin<P>(seed, adrs)
+    h.update_word(value, len: P::HASH_LEN)
+    finish_hash<P>(h)
 }
 
-fn hash2(_ seed: Hash, _ adrs: Adrs, _ left: Hash, _ right: Hash) -> Hash {
-    var h = hash_begin(seed, adrs)
-    h.update_word(left, len: HASH_LEN)
-    h.update_word(right, len: HASH_LEN)
-    finish_hash(h)
+fn hash2<P: Parameters>(_ seed: Hash, _ adrs: Adrs, _ left: Hash, _ right: Hash) -> Hash {
+    var h = hash_begin<P>(seed, adrs)
+    h.update_word(left, len: P::HASH_LEN)
+    h.update_word(right, len: P::HASH_LEN)
+    finish_hash<P>(h)
 }
 
 fn digest_begin(randomizer: Hash, seed: Hash, root: Hash) -> Keccak256 {
     var h = Keccak256::new()
-    h.update_word(randomizer, len: HASH_LEN)
-    h.update_word(seed, len: HASH_LEN)
-    h.update_word(root, len: HASH_LEN)
+    h.update_word(randomizer, len: Parameters144::HASH_LEN)
+    h.update_word(seed, len: Parameters144::HASH_LEN)
+    h.update_word(root, len: Parameters144::HASH_LEN)
     let frame = FRAME
     h.update(frame, offset: 0, len: 42)
     h
 }
 
-fn climb(_ seed: Hash, _ adrs: Adrs, leaf: Hash, index: u256, sig: MemSpan, path_offset: usize, height: usize) -> Hash {
+fn climb<P: Parameters>(_ seed: Hash, _ adrs: Adrs, leaf: Hash, index: u256, sig: MemSpan, path_offset: usize, height: usize) -> Hash {
     var node = leaf
     var idx = index
     for z in 0..height {
-        let sibling = read_hash(sig, path_offset + z * HASH_LEN)
+        let sibling = read_hash<P>(sig, path_offset + z * P::HASH_LEN)
         let (left, right) = if idx & 1 == 0 { (node, sibling) } else { (sibling, node) }
         idx >>= 1
-        node = hash2(seed, adrs.at(z as u256 + 1, idx), left, right)
+        node = hash2<P>(seed, adrs.at(z as u256 + 1, idx), left, right)
     }
     node
 }
 
-fn fors_public_key(_ seed: Hash, _ sig: MemSpan, digest: u256, tree: u256, leaf: u256) -> Hash {
+fn fors_public_key<P: Parameters>(_ seed: Hash, _ sig: MemSpan, digest: u256, tree: u256, leaf: u256) -> Hash {
     let nodes = Adrs::new(layer: 0, tree, kind: FORS_TREE, key_pair: leaf)
-    var roots = hash_begin(seed, Adrs::new(layer: 0, tree, kind: FORS_ROOTS, key_pair: leaf))
-    for k in 0..FORS_TREES {
-        let opening_offset = HASH_LEN + k * FORS_OPENING_LEN
+    var roots = hash_begin<P>(seed, Adrs::new(layer: 0, tree, kind: FORS_ROOTS, key_pair: leaf))
+    for k in 0..P::FORS_TREES {
+        let opening_offset = P::HASH_LEN + k * P::FORS_OPENING_LEN
         let index = ((k as u256) << 10) | ((digest >> (246 - 10 * (k as u256))) & 0x3ff)
-        let secret = read_hash(sig, opening_offset)
-        let leaf_node = hash1(seed, nodes.at(0, index), secret)
-        let root = climb(
+        let secret = read_hash<P>(sig, opening_offset)
+        let leaf_node = hash1<P>(seed, nodes.at(0, index), secret)
+        let root = climb<P>(
             seed, nodes, leaf: leaf_node, index, sig,
-            path_offset: opening_offset + HASH_LEN, height: FORS_HEIGHT,
+            path_offset: opening_offset + P::HASH_LEN, height: FORS_HEIGHT,
         )
-        roots.update_word(root, len: HASH_LEN)
+        roots.update_word(root, len: P::HASH_LEN)
     }
-    finish_hash(roots)
+    finish_hash<P>(roots)
 }
 
-// Sum of the 36 4-bit nibbles in the low 144 bits of `digits` (upper 112 bits are zero).
-fn digit_sum(_ digits: Hash) -> u32 {
-    let nibble_mask: u256 = 0x0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f
-    let byte_mask: u256 = 0x00ff00ff00ff00ff00ff00ff00ff00ff00ff
-    let bytes = (digits & nibble_mask) + ((digits >> 4) & nibble_mask)
-    // Nine 16-bit lanes each <= 60; total <= 540 < 65,536, so additions never carry across lanes.
-    let s1 = (bytes & byte_mask) + ((bytes >> 8) & byte_mask)
-    let s2 = (s1 >> 128) + (s1 & 0xffffffffffffffffffffffffffffffff)
-    let s3: u64 = ((s2 >> 64) + (s2 & 0xffffffffffffffff)).downcast_truncate()
-    let s4 = (s3 >> 32) + (s3 & 0xffffffff)
-    ((s4 >> 16) + (s4 & 0xffff)).downcast_truncate()
-}
-
-fn layer_root(
+fn layer_root<P: Parameters>(
     _ seed: Hash,
     _ sig: MemSpan,
     layer_offset: usize,
@@ -169,30 +195,35 @@ fn layer_root(
     signed: Hash,
 ) -> Option<Hash> {
     let counter = read_u32_be(sig, layer_offset)
-    var enc = hash_begin(seed, Adrs::new(layer, tree, kind: WOTS_ENC, key_pair: leaf))
-    enc.update_word(signed, len: HASH_LEN)
+    var enc = hash_begin<P>(seed, Adrs::new(layer, tree, kind: WOTS_ENC, key_pair: leaf))
+    enc.update_word(signed, len: P::HASH_LEN)
     enc.update_word(counter as u256, len: COUNTER_LEN)
-    let digits = finish_hash(enc)
-    if digit_sum(digits) != TARGET_SUM {
+    let digits = finish_hash<P>(enc)
+    var sum: usize = 0
+    for i in 0..P::CHAINS {
+        let shift = (4 * (P::CHAINS - 1 - i)) as u256
+        sum += ((digits >> shift) & 15).downcast_unchecked()
+    }
+    if sum != P::TARGET_SUM {
         return Option::None
     }
     let chains_adrs = Adrs::new(layer, tree, kind: WOTS_HASH, key_pair: leaf)
-    var ends = hash_begin(seed, Adrs::new(layer, tree, kind: WOTS_PK, key_pair: leaf))
+    var ends = hash_begin<P>(seed, Adrs::new(layer, tree, kind: WOTS_PK, key_pair: leaf))
     let chains_offset = layer_offset + COUNTER_LEN
-    for i in 0..CHAINS {
-        var value = read_hash(sig, chains_offset + i * HASH_LEN)
-        let shift: u256 = (140 - 4 * i).downcast_unchecked()
+    for i in 0..P::CHAINS {
+        var value = read_hash<P>(sig, chains_offset + i * P::HASH_LEN)
+        let shift = (4 * (P::CHAINS - 1 - i)) as u256
         let digit: usize = ((digits >> shift) & 0xf).downcast_truncate()
         var step = digit
         while step < 15 {
-            value = hash1(seed, chains_adrs.at(i as u256, step as u256), value)
+            value = hash1<P>(seed, chains_adrs.at(i as u256, step as u256), value)
             step += 1
         }
-        ends.update_word(value, len: HASH_LEN)
+        ends.update_word(value, len: P::HASH_LEN)
     }
-    let wots_pk = finish_hash(ends)
-    let path_offset = chains_offset + CHAINS * HASH_LEN
-    Option::Some(climb(
+    let wots_pk = finish_hash<P>(ends)
+    let path_offset = chains_offset + P::CHAINS * P::HASH_LEN
+    Option::Some(climb<P>(
         seed,
         Adrs::new(layer, tree, kind: TREE, key_pair: 0),
         leaf: wots_pk,
@@ -203,20 +234,20 @@ fn layer_root(
     ))
 }
 
-fn verify_with_digest(seed: Hash, root: Hash, digest: u256, signature: MemSpan) -> bool {
-    let tree = (digest >> 72) & 0x7fffff
-    let leaf = (digest >> 64) & 0x1f
-    let fors_pk = fors_public_key(seed, signature, digest, tree, leaf)
-    let Option::Some(bottom_root) = layer_root(
-        seed, signature, layer_offset: BOTTOM_OFFSET, height: BOTTOM_HEIGHT,
+fn verify_with_digest<P: Parameters>(seed: Hash, root: Hash, digest: u256, signature: MemSpan) -> bool {
+    let tree = (digest >> P::TREE_SHIFT) & ((1 << (P::TOP_HEIGHT + MIDDLE_HEIGHT) as u256) - 1)
+    let leaf = (digest >> P::LEAF_SHIFT) & 0x1f
+    let fors_pk = fors_public_key<P>(seed, signature, digest, tree, leaf)
+    let Option::Some(bottom_root) = layer_root<P>(
+        seed, signature, layer_offset: P::BOTTOM_OFFSET, height: BOTTOM_HEIGHT,
         layer: 0, tree, leaf, signed: fors_pk,
     ) else { return false }
-    let Option::Some(middle_root) = layer_root(
-        seed, signature, layer_offset: MIDDLE_OFFSET, height: MIDDLE_HEIGHT,
+    let Option::Some(middle_root) = layer_root<P>(
+        seed, signature, layer_offset: P::MIDDLE_OFFSET, height: MIDDLE_HEIGHT,
         layer: 1, tree: tree >> 5, leaf: tree & 0x1f, signed: bottom_root,
     ) else { return false }
-    let Option::Some(top_root) = layer_root(
-        seed, signature, layer_offset: TOP_OFFSET, height: TOP_HEIGHT,
+    let Option::Some(top_root) = layer_root<P>(
+        seed, signature, layer_offset: P::TOP_OFFSET, height: P::TOP_HEIGHT,
         layer: 2, tree: 0, leaf: tree >> 5, signed: middle_root,
     ) else { return false }
     top_root == root
@@ -228,12 +259,12 @@ pub fn verify(public_key: MemSpan, message: MemSpan, signature: MemSpan) -> bool
     if public_key.len() != PK_LEN || message.len() != MSG_LEN || signature.len() != SIGNATURE_LEN {
         return false
     }
-    let seed = read_hash(public_key, 0)
-    let root = read_hash(public_key, HASH_LEN)
-    let randomizer = read_hash(signature, 0)
+    let seed = read_hash<Parameters144>(public_key, 0)
+    let root = read_hash<Parameters144>(public_key, Parameters144::HASH_LEN)
+    let randomizer = read_hash<Parameters144>(signature, 0)
     var h = digest_begin(randomizer, seed, root)
     h.update(message, offset: 0, len: MSG_LEN)
-    verify_with_digest(seed, root, digest: h.finish_word(), signature)
+    verify_with_digest<Parameters144>(seed, root, digest: h.finish_word(), signature)
 }
 
 /// Verifies a 5,646-byte leanSPHINCS signature of `message || 0x00000000` (32-byte word followed by
@@ -242,11 +273,26 @@ pub fn verify_padded_word(public_key: MemSpan, message: u256, signature: MemSpan
     if public_key.len() != PK_LEN || signature.len() != SIGNATURE_LEN {
         return false
     }
-    let seed = read_hash(public_key, 0)
-    let root = read_hash(public_key, HASH_LEN)
-    let randomizer = read_hash(signature, 0)
+    let seed = read_hash<Parameters144>(public_key, 0)
+    let root = read_hash<Parameters144>(public_key, Parameters144::HASH_LEN)
+    let randomizer = read_hash<Parameters144>(signature, 0)
     var h = digest_begin(randomizer, seed, root)
     h.update_word(message, len: 32)
     h.update_word(0, len: 4)
-    verify_with_digest(seed, root, digest: h.finish_word(), signature)
+    verify_with_digest<Parameters144>(seed, root, digest: h.finish_word(), signature)
+}
+
+/// Verifies the 40-byte key and message revision pinned by EIPs PR #12932.
+pub fn verify_160(public_key: MemSpan, message: MemSpan, signature: MemSpan) -> bool {
+    if public_key.len() != PK_LEN_160 || message.len() != MSG_LEN_160 || signature.len() != SIGNATURE_LEN_160 {
+        return false
+    }
+    let seed = read_hash<Parameters160>(public_key, 0)
+    let root = read_hash<Parameters160>(public_key, Parameters160::HASH_LEN)
+    var h = Keccak256::new()
+    h.update(signature, offset: 0, len: Parameters160::HASH_LEN)
+    h.update(public_key, offset: 0, len: PK_LEN_160)
+    h.update(FRAME_160, offset: 0, len: 20)
+    h.update(message, offset: 0, len: MSG_LEN_160)
+    verify_with_digest<Parameters160>(seed, root, digest: h.finish_word(), signature)
 }
