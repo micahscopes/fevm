@@ -1,7 +1,7 @@
 use core::{MemVec, Result}
 use ingot::access::AccessRecorder
 use ingot::changes::BlockChanges
-use ingot::fork::{Amsterdam, BogotaEip8298, BogotaProvisional, Pr12907, Pr12907And12930, Pq40, Pr12930, Fork, HegotaDevnet0, Osaka}
+use ingot::fork::{Amsterdam, BogotaEip8298, BogotaProvisional, Pr12907, Pr12907And12930, Pq40, Pr12845, Pr12930, Fork, HegotaDevnet0, Osaka}
 use ingot::frame::ProofVerifiers
 use ingot::processor::{Capacity, Receipt, TxRequest, Withdrawal, apply, bump_zero_nonce_accounts, checked, system_call, withdraw}
 use ingot::source::StateSource
@@ -81,6 +81,7 @@ impl<S: StateSource> Evm<S> {
             Fork::Pr12907 => checked<Pr12907>(mut self.tx, request, block, self.config, available),
             Fork::Pr12907And12930 => checked<Pr12907And12930>(mut self.tx, request, block, self.config, available),
             Fork::Pq40 => checked<Pq40>(mut self.tx, request, block, self.config, available),
+            Fork::Pr12845 => checked<Pr12845>(mut self.tx, request, block, self.config, available),
         }
         if checked.status != OK { Result::Err(checked.status) } else { Result::Ok(checked.invalid) }
     }
@@ -118,6 +119,7 @@ impl<S: StateSource> Evm<S> {
             Fork::Pr12907 => apply<Pr12907>(mut self.tx, request, block, self.config, available, mut tracer, commit),
             Fork::Pr12907And12930 => apply<Pr12907And12930>(mut self.tx, request, block, self.config, available, mut tracer, commit),
             Fork::Pq40 => apply<Pq40>(mut self.tx, request, block, self.config, available, mut tracer, commit),
+            Fork::Pr12845 => apply<Pr12845>(mut self.tx, request, block, self.config, available, mut tracer, commit),
         }
         self.tx.access().set_recording(recording)
         receipt
@@ -151,6 +153,7 @@ impl<S: StateSource> Evm<S> {
             Fork::Pr12907 => system_call<Pr12907>(mut self.tx, target, data, block, self.config),
             Fork::Pr12907And12930 => system_call<Pr12907And12930>(mut self.tx, target, data, block, self.config),
             Fork::Pq40 => system_call<Pq40>(mut self.tx, target, data, block, self.config),
+            Fork::Pr12845 => system_call<Pr12845>(mut self.tx, target, data, block, self.config),
         }
     }
 
@@ -165,6 +168,7 @@ impl<S: StateSource> Evm<S> {
             Fork::Pr12907 => withdraw<Pr12907>(mut self.tx, withdrawals, self.config),
             Fork::Pr12907And12930 => withdraw<Pr12907And12930>(mut self.tx, withdrawals, self.config),
             Fork::Pq40 => withdraw<Pq40>(mut self.tx, withdrawals, self.config),
+            Fork::Pr12845 => withdraw<Pr12845>(mut self.tx, withdrawals, self.config),
         }
     }
 
@@ -179,6 +183,7 @@ impl<S: StateSource> Evm<S> {
             Fork::Pr12907 => bump_zero_nonce_accounts<Pr12907>(mut self.tx, accounts, self.config),
             Fork::Pr12907And12930 => bump_zero_nonce_accounts<Pr12907And12930>(mut self.tx, accounts, self.config),
             Fork::Pq40 => bump_zero_nonce_accounts<Pq40>(mut self.tx, accounts, self.config),
+            Fork::Pr12845 => bump_zero_nonce_accounts<Pr12845>(mut self.tx, accounts, self.config),
         }
     }
 }

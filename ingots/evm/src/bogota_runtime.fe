@@ -1072,7 +1072,7 @@ fn bogota_eip8151_transient_storage_vouching() {
 }
 
 #[test]
-fn pr12930_variable_claim_runtime() {
+fn frame_activation_pr12930_variable_claim_runtime() {
     var ctx = sample_frame_context(current_index: 4)
     core::assert(ctx.tx.sig_hash<Pr12930>().is_none()) // Both frames have the frozen layout.
     var data = MemBuffer::empty()
@@ -1114,7 +1114,7 @@ fn pr12930_variable_claim_runtime() {
 }
 
 #[test]
-fn pr12907_approval_scope_requires_verify() {
+fn frame_activation_pr12907_approval_scope_requires_verify() {
     var ctx = sample_frame_context(current_index: 3)
     ctx.tx.frames[3].flags = 1
     let config = Config::of(Fork::Pr12907)
@@ -1126,7 +1126,7 @@ fn pr12907_approval_scope_requires_verify() {
 }
 
 #[test]
-fn pq40_overlapping_txparam_words_and_literal_messages() {
+fn frame_activation_pq40_overlapping_txparam_words_and_literal_messages() {
     let empty = MemBuffer::empty()
     let (first, tail) = ingot::keccak_wide::signing_hash(empty.span())
     // Ethereum Keccak sponge output for the empty byte string.

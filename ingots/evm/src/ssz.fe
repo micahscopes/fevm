@@ -1,0 +1,104 @@
+// SSZ tree hashing for the types used by EIPs PR #12845:
+// ProgressiveList (EIP-7916), ProgressiveContainer (EIP-7495) and
+// CompatibleUnion (EIP-8016). Roots are words in wire byte order.
+use core::{MemSpan, MemVec}
+use core::hash::sha256_word
+
+pub trait RootSource {
+    fn root_count(self) -> usize
+    fn at(self, _ index: usize) -> u256
+}
+
+impl<const N: usize> RootSource for [u256; N] {
+    fn root_count(self) -> usize { N }
+    fn at(self, _ index: usize) -> u256 { self[index] }
+}
+
+impl RootSource for MemVec<u256> {
+    fn root_count(self) -> usize { self.len() }
+    fn at(self, _ index: usize) -> u256 { self[index] }
+}
+
+struct ByteChunks { bytes: MemSpan }
+
+impl RootSource for ByteChunks {
+    fn root_count(self) -> usize { (self.bytes.len() + 31) / 32 }
+    fn at(self, _ index: usize) -> u256 {
+        let start = index * 32
+        var word: u256 = 0
+        for i in 0..32 {
+            if start + i >= self.bytes.len() { break }
+            word |= (self.bytes[start + i] as u256) << ((31 - i) * 8) as u256
+        }
+        word
+    }
+}
+
+pub fn pair(_ left: u256, _ right: u256) -> u256 {
+    var bytes: [u8; 64] = [0; 64]
+    for i in 0..32 {
+        let shift = ((31 - i) * 8) as u256
+        bytes[i] = (left >> shift).downcast_truncate()
+        bytes[32 + i] = (right >> shift).downcast_truncate()
+    }
+    sha256_word(bytes)
+}
+
+pub fn uint_root(_ value: u256, len: usize) -> u256 {
+    var root: u256 = 0
+    for i in 0..len {
+        let byte = (value >> (8 * i) as u256) & 0xff
+        root |= byte << ((31 - i) * 8) as u256
+    }
+    root
+}
+
+pub fn address_root(_ address: u256) -> u256 { (address & 0xffffffffffffffffffffffffffffffffffffffff) << 96 }
+
+fn zero_tree(_ width: usize) -> u256 {
+    var root: u256 = 0
+    var size = width
+    while size > 1 {
+        root = pair(root, root)
+        size /= 2
+    }
+    root
+}
+
+fn merkleize<R: RootSource>(_ roots: R, _ start: usize, _ width: usize) -> u256 {
+    if start >= roots.root_count() { return zero_tree(width) }
+    if width == 1 { return roots.at(start) }
+    let half = width / 2
+    pair(merkleize<R>(roots, start, half), merkleize<R>(roots, start + half, half))
+}
+
+fn progressive<R: RootSource>(_ roots: R, _ start: usize, _ width: usize) -> u256 {
+    if start >= roots.root_count() { return 0 }
+    pair(merkleize<R>(roots, start, width), progressive<R>(roots, start + width, width * 4))
+}
+
+pub fn progressive_list<R: RootSource>(_ roots: R) -> u256 {
+    pair(progressive<R>(roots, 0, 1), uint_root(roots.root_count() as u256, len: 8))
+}
+
+pub fn bytes_root(_ bytes: MemSpan) -> u256 {
+    pair(progressive(ByteChunks { bytes }, 0, 1), uint_root(bytes.len() as u256, len: 8))
+}
+
+pub fn container<const N: usize>(_ fields: [u256; N]) -> u256 {
+    core::assert(N > 0 && N < 256)
+    pair(progressive(fields, 0, 1), uint_root((1 << N as u256) - 1, len: (N + 7) / 8))
+}
+
+pub fn union_one(_ root: u256) -> u256 { pair(root, uint_root(1, len: 1)) }
+
+pub fn gas_root(execution: u64, state: u64) -> u256 {
+    container([uint_root(execution as u256, len: 8), uint_root(state as u256, len: 8)])
+}
+
+pub fn topics_root(_ topics: [u256; 4], len: u8) -> u256 {
+    let count = len as usize
+    var chunks = topics
+    for i in count..4 { chunks[i] = 0 }
+    pair(merkleize(chunks, 0, 4), uint_root(len as u256, len: 1))
+}

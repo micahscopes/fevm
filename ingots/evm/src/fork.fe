@@ -25,6 +25,7 @@ pub enum Fork {
     Pr12907,
     Pr12907And12930,
     Pq40,
+    Pr12845,
 }
 
 impl Copy for Fork {}
@@ -39,6 +40,7 @@ const FORK_PR_12930: u8 = 16
 const FORK_PR_12907: u8 = 17
 const FORK_PR_12907_AND_12930: u8 = 18
 const FORK_PQ40: u8 = 19
+const FORK_PR_12845: u8 = 20
 
 impl Fork {
     /// The selector stored in session requests and native test cases.
@@ -53,6 +55,7 @@ impl Fork {
             Fork::Pr12907 => FORK_PR_12907,
             Fork::Pr12907And12930 => FORK_PR_12907_AND_12930,
             Fork::Pq40 => FORK_PQ40,
+            Fork::Pr12845 => FORK_PR_12845,
         }
     }
 
@@ -68,6 +71,7 @@ impl Fork {
             FORK_PR_12907 => Option::Some(Fork::Pr12907),
             FORK_PR_12907_AND_12930 => Option::Some(Fork::Pr12907And12930),
             FORK_PQ40 => Option::Some(Fork::Pq40),
+            FORK_PR_12845 => Option::Some(Fork::Pr12845),
             _ => Option::None,
         }
     }
@@ -83,6 +87,7 @@ impl Fork {
             Fork::Pr12907 => Pr12907::EIP_IDS,
             Fork::Pr12907And12930 => Pr12907And12930::EIP_IDS,
             Fork::Pq40 => Pq40::EIP_IDS,
+            Fork::Pr12845 => Pr12845::EIP_IDS,
         }
     }
 
@@ -99,6 +104,7 @@ impl Fork {
             Fork::Pr12907 => 2,
             Fork::Pr12907And12930 => 2,
             Fork::Pq40 => 2,
+            Fork::Pr12845 => 2,
         }
     }
 
@@ -117,11 +123,15 @@ impl Fork {
             Fork::Pr12907 => proposal_settings<Pr12907>(),
             Fork::Pr12907And12930 => proposal_settings<Pr12907And12930>(),
             Fork::Pq40 => proposal_settings<Pq40>(),
+            Fork::Pr12845 => proposal_settings<Pr12845>(),
         }
     }
 
     /// `Rules::FRAME_TX` of this fork's rules.
     pub const fn frame_tx(self) -> bool { self.proposal_settings().frame_tx }
+
+    /// The SSZ transaction and receipt format from EIPs PR #12845.
+    pub const fn ssz_frame_tx(self) -> bool { self.proposal_settings().ssz_frame_tx }
 
     /// `Rules::PQ_REGISTRATION_SYSTEM_CALLS` of this fork's rules.
     pub const fn pq_registration_system_calls(self) -> bool { self.proposal_settings().pq_registration_system_calls }
@@ -138,6 +148,7 @@ impl Fork {
 
 struct ProposalSettings {
     frame_tx: bool,
+    ssz_frame_tx: bool,
     pq_registration_system_calls: bool,
     pq_validator_registration_address: u256,
     pq_builder_registration_address: u256,
@@ -147,6 +158,7 @@ struct ProposalSettings {
 const fn proposal_settings<R: Rules>() -> ProposalSettings {
     ProposalSettings {
         frame_tx: R::FRAME_TX,
+        ssz_frame_tx: R::SSZ_FRAME_TX,
         pq_registration_system_calls: R::PQ_REGISTRATION_SYSTEM_CALLS,
         pq_validator_registration_address: R::PQ_VALIDATOR_REGISTRATION_ADDRESS,
         pq_builder_registration_address: R::PQ_BUILDER_REGISTRATION_ADDRESS,
@@ -208,6 +220,7 @@ pub trait Rules {
     const FRAME_TX: bool = false
     // EIPs PR #12930: length-prefixed proof claims and memory-form HASCLAIM.
     const VARIABLE_CLAIMS: bool = false
+    const SSZ_FRAME_TX: bool = false
     const WIDE_SIGNING: bool = false
     const PQ40_VERIFIER: bool = false
     const VERIFY_ONLY_APPROVAL: bool = false
@@ -215,6 +228,7 @@ pub trait Rules {
     const FRAME_DEPENDENCIES: u8 =
         1 / (if Self::WIDE_SIGNING == Self::PQ40_VERIFIER
             && (!Self::WIDE_SIGNING || Self::VARIABLE_CLAIMS)
+            && (!Self::SSZ_FRAME_TX || (Self::MODERN_FRAME_VERIFIERS && !Self::VARIABLE_CLAIMS && !Self::KEYED_NONCES))
             && (!Self::VARIABLE_CLAIMS || Self::MODERN_FRAME_VERIFIERS)
             && (!(Self::TX_ASSERTIONS || Self::VERIFY_ONLY_APPROVAL) || Self::FRAME_TX) { 1 } else { 0 })
     // EIP-8141: the length in bytes of a leanSPHINCS signature, which the verifier at 0x81a3
@@ -267,6 +281,7 @@ pub trait Proposal {
     const EIP: u16
     const FRAME_TX: bool = false
     const VARIABLE_CLAIMS: bool = false
+    const SSZ_FRAME_TX: bool = false
     const WIDE_SIGNING: bool = false
     const PQ40_VERIFIER: bool = false
     const VERIFY_ONLY_APPROVAL: bool = false
@@ -354,6 +369,7 @@ impl<P: Proposal, R: Rules> Rules for With<P, R> {
 
     const FRAME_TX: bool = P::FRAME_TX || R::FRAME_TX
     const VARIABLE_CLAIMS: bool = P::VARIABLE_CLAIMS || R::VARIABLE_CLAIMS
+    const SSZ_FRAME_TX: bool = P::SSZ_FRAME_TX || R::SSZ_FRAME_TX
     const WIDE_SIGNING: bool = P::WIDE_SIGNING || R::WIDE_SIGNING
     const PQ40_VERIFIER: bool = P::PQ40_VERIFIER || R::PQ40_VERIFIER
     const VERIFY_ONLY_APPROVAL: bool = P::VERIFY_ONLY_APPROVAL || R::VERIFY_ONLY_APPROVAL
@@ -524,6 +540,13 @@ impl Proposal for Pr12930AtF052d78b {
     const VARIABLE_CLAIMS: bool = true
 }
 
+/// EIPs PR #12845 at 03f379c3, SSZ transaction and receipt trees.
+pub struct Pr12845At03f379c3 {}
+impl Proposal for Pr12845At03f379c3 {
+    const EIP: u16 = 12845
+    const SSZ_FRAME_TX: bool = true
+}
+
 /// EIPs PR #12931 at 3930777c, 40-byte signing hash.
 pub struct Pr12931At3930777c {}
 impl Proposal for Pr12931At3930777c {
@@ -570,6 +593,14 @@ pub type Pr12907And12930 = With<Pr12907At81110233, VariableClaimBase<{Fork::Pr12
 /// The paired wide-signing and 40-byte verifier revision.
 pub type Pq40 =
     With<Pr12932AtEe55b436, With<Pr12931At3930777c, VariableClaimBase<{Fork::Pq40}>>>
+
+/// SSZ with the separate, fixed-claim envelope and SHA-256 signing domain.
+pub type Pr12845 =
+    With<Pr12845At03f379c3,
+    With<Eip8141At2a8d5a46,
+    With<Eip7851At3e077bf4,
+    With<Eip8151At78597b80,
+    With<Eip8483At05c188b0, AmsterdamAt<{Fork::Pr12845}>>>>>>
 
 /// The draft execution scope using EIP-8298 in place of EIP-7851.
 pub type BogotaEip8298 =

@@ -59,7 +59,7 @@ impl FrameTxBuilder {
     pub fn new(chain_id: u64, sender: u256, nonce: u64, max_fee: u256, max_priority_fee_per_gas: u256) -> FrameTxBuilder {
         FrameTxBuilder {
             tx: FrameTx {
-                chain_id,
+                chain_id: chain_id as u256,
                 nonce_keys: MemVec::new(),
                 nonce,
                 sender,

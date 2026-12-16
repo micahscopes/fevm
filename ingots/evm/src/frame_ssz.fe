@@ -1,0 +1,362 @@
+// The separate SSZ envelope from EIPs PR #12845. Internally, a proof frame
+// continues to hold the fixed 64-byte claim directly followed by its proof.
+use core::{MemBuffer, MemSpan, MemVec, Option, Result}
+use keccak::keccak256_word
+use ingot::frame::{
+    FRAME_MODE_PROOF, FRAME_TX_TYPE, MAX_FRAME_FLAGS, MAX_FRAMES, PROOF_CLAIM_LEN,
+    FrameDecodeError, FrameTx, TxFrame,
+}
+use ingot::ssz::{
+    address_root, bytes_root, container, gas_root, pair, progressive_list, uint_root, union_one,
+}
+
+const TX_FIXED: usize = 8
+const PAYLOAD_FIXED: usize = 136
+const FRAME_FIXED: usize = 74
+const LENGTH_LIMIT: u256 = 0xffffffff
+const DOMAIN_FRAME_TX: u256 = 0x06000008 << 224
+
+fn frame_size(_ frame: TxFrame) -> Option<usize> {
+    if frame.mode != FRAME_MODE_PROOF { return Option::Some(1 + FRAME_FIXED + frame.data.len()) }
+    if frame.data.len() < PROOF_CLAIM_LEN || frame.target.unwrap_or(default: 0) == 0 {
+        return Option::None
+    }
+    Option::Some(1 + FRAME_FIXED + PROOF_CLAIM_LEN + 4)
+}
+
+// Byte counts of the separately serialized frame list and proof list.
+fn list_sizes(_ tx: FrameTx) -> Option<(usize, usize)> {
+    var frames: u256 = 0
+    var proofs: u256 = 0
+    var seen_non_proof = false
+    for i in 0..tx.frames.len() {
+        let frame = ref tx.frames[i]
+        frames += 4 + frame_size(frame)? as u256
+        if frame.mode == FRAME_MODE_PROOF {
+            if seen_non_proof { return Option::None }
+            proofs += 4 + (frame.data.len() - PROOF_CLAIM_LEN) as u256
+        } else {
+            seen_non_proof = true
+        }
+    }
+    if frames + proofs > LENGTH_LIMIT { return Option::None }
+    Option::Some((frames.downcast_unchecked(), proofs.downcast_unchecked()))
+}
+
+pub(ingot) fn floor_bytes(_ tx: FrameTx) -> Option<u128> {
+    let (frames, proofs) = list_sizes(tx)?
+    Option::Some((frames as u256 + proofs as u256).downcast_unchecked())
+}
+
+fn put_uint(_ out: mut MemBuffer, _ start: usize, _ value: u256, _ len: usize) {
+    for i in 0..len { out[start + i] = (value >> (8 * i) as u256).downcast_truncate() }
+}
+
+fn put_address(_ out: mut MemBuffer, _ start: usize, _ value: u256) {
+    for i in 0..20 { out[start + i] = (value >> ((19 - i) * 8) as u256).downcast_truncate() }
+}
+
+fn read_uint(_ data: MemSpan, _ start: usize, _ len: usize) -> u256 {
+    var value: u256 = 0
+    for i in 0..len { value |= (data[start + i] as u256) << (i * 8) as u256 }
+    value
+}
+
+fn read_offset(_ data: MemSpan, _ start: usize) -> usize {
+    read_uint(data, start, 4).downcast_unchecked()
+}
+
+fn read_address(_ data: MemSpan, _ start: usize) -> u256 {
+    var address: u256 = 0
+    for i in 0..20 { address = (address << 8) | data[start + i] as u256 }
+    address
+}
+
+fn put_frame(_ out: mut MemBuffer, _ start: usize, _ frame: TxFrame) {
+    out[start] = 1
+    let from = start + 1
+    out[from] = frame.mode
+    out[from + 1] = frame.flags
+    put_address(mut out, from + 2, frame.target.unwrap_or(default: 0))
+    put_uint(mut out, from + 22, frame.execution_limit as u256, 8)
+    put_uint(mut out, from + 30, frame.state_limit as u256, 8)
+    put_uint(mut out, from + 38, frame.value, 32)
+    put_uint(mut out, from + 70, FRAME_FIXED as u256, 4)
+    let data = from + FRAME_FIXED
+    if frame.mode == FRAME_MODE_PROOF {
+        out.slice(offset: data, len: PROOF_CLAIM_LEN).copy_from(frame.data.slice(offset: 0, len: PROOF_CLAIM_LEN))
+        let proof_len = frame.data.len() - PROOF_CLAIM_LEN
+        for i in 0..4 {
+            out[data + PROOF_CLAIM_LEN + i] = ((proof_len as u256) >> ((3 - i) * 8) as u256).downcast_truncate()
+        }
+    } else {
+        out.slice(offset: data, len: frame.data.len()).copy_from(frame.data.span())
+    }
+}
+
+pub(ingot) fn encode(_ tx: FrameTx) -> Option<MemBuffer> {
+    if tx.nonce_keys.len() != 0 || tx.frames.len() > MAX_FRAMES { return Option::None }
+    let (frames_len, proofs_len) = list_sizes(tx)?
+    let blob_len = tx.blob_versioned_hashes.len() as u256 * 32
+    let size = (1 + TX_FIXED + 1 + PAYLOAD_FIXED + frames_len + proofs_len) as u256 + blob_len
+    if size > LENGTH_LIMIT { return Option::None }
+    var out = MemBuffer::try_new(size.downcast_unchecked())?
+    out[0] = FRAME_TX_TYPE
+    put_uint(mut out, 1, TX_FIXED as u256, 4)
+    let payload = 1 + TX_FIXED
+    let fields = payload + 1
+    let frame_base = fields + PAYLOAD_FIXED
+    let blobs_base = frame_base + frames_len
+    let proof_base = blobs_base + blob_len.downcast_unchecked()
+    put_uint(mut out, 5, (proof_base - 1) as u256, 4)
+    out[payload] = 1
+    put_uint(mut out, fields, tx.chain_id as u256, 32)
+    put_uint(mut out, fields + 32, PAYLOAD_FIXED as u256, 4)
+    put_uint(mut out, fields + 36, tx.nonce as u256, 8)
+    put_address(mut out, fields + 44, tx.sender)
+    put_uint(mut out, fields + 64, PAYLOAD_FIXED as u256, 4)
+    put_uint(mut out, fields + 68, tx.max_fee, 32)
+    put_uint(mut out, fields + 100, tx.max_priority_fee_per_gas, 32)
+    put_uint(mut out, fields + 132, (PAYLOAD_FIXED + frames_len) as u256, 4)
+    for i in 0..tx.blob_versioned_hashes.len() {
+        out.write_word(offset: blobs_base + 32 * i, value: tx.blob_versioned_hashes[i])
+    }
+
+    var proof_count: usize = 0
+    for i in 0..tx.frames.len() {
+        if tx.frames[i].mode == FRAME_MODE_PROOF { proof_count += 1 }
+    }
+    var frame_at = 4 * tx.frames.len()
+    var proof_at = 4 * proof_count
+    var proof_index: usize = 0
+    for i in 0..tx.frames.len() {
+        let frame = ref tx.frames[i]
+        put_uint(mut out, frame_base + 4 * i, frame_at as u256, 4)
+        put_frame(mut out, frame_base + frame_at, frame)
+        frame_at += frame_size(frame)?
+        if frame.mode == FRAME_MODE_PROOF {
+            let len = frame.data.len() - PROOF_CLAIM_LEN
+            put_uint(mut out, proof_base + 4 * proof_index, proof_at as u256, 4)
+            out.slice(offset: proof_base + proof_at, len).copy_from(frame.data.slice(offset: PROOF_CLAIM_LEN, len))
+            proof_at += len
+            proof_index += 1
+        }
+    }
+    Option::Some(out)
+}
+
+fn list_count(_ list: MemSpan) -> Option<usize> {
+    if list.len() == 0 { return Option::Some(0) }
+    if list.len() < 4 { return Option::None }
+    let first = read_offset(list, 0)
+    if first == 0 || first % 4 != 0 || first > list.len() || first / 4 > MAX_FRAMES { return Option::None }
+    Option::Some(first / 4)
+}
+
+fn list_item(_ list: MemSpan, count: usize, index: usize) -> Option<MemSpan> {
+    if index >= count { return Option::None }
+    let start = read_offset(list, 4 * index)
+    let end = if index + 1 < count { read_offset(list, 4 * (index + 1)) } else { list.len() }
+    if start < 4 * count || start > end || end > list.len() { return Option::None }
+    Option::Some(list.slice(offset: start, len: end - start))
+}
+
+fn read_frame(_ bytes: MemSpan, _ proof: MemSpan, assertions: bool) -> Result<FrameDecodeError, TxFrame> {
+    if bytes.len() < 1 + FRAME_FIXED || bytes[0] != 1 { return Result::Err(FrameDecodeError::Malformed) }
+    let fields = bytes.slice(offset: 1, len: bytes.len() - 1)
+    if read_offset(fields, 70) != FRAME_FIXED { return Result::Err(FrameDecodeError::Malformed) }
+    let mode = fields[0]
+    let max_mode: u8 = if assertions { 5 } else { 4 }
+    if mode >= max_mode { return Result::Err(FrameDecodeError::UnknownMode) }
+    let flags = fields[1]
+    if flags >= MAX_FRAME_FLAGS { return Result::Err(FrameDecodeError::ReservedFlags) }
+    let target = read_address(fields, 2)
+    let input = fields.slice(offset: FRAME_FIXED, len: fields.len() - FRAME_FIXED)
+    var data = if mode == FRAME_MODE_PROOF {
+        if target == 0 || input.len() != PROOF_CLAIM_LEN + 4 { return Result::Err(FrameDecodeError::Malformed) }
+        var len: usize = 0
+        for i in 0..4 { len = (len << 8) | input[PROOF_CLAIM_LEN + i] as usize }
+        if len != proof.len() { return Result::Err(FrameDecodeError::Malformed) }
+        let Option::Some(buf) = MemBuffer::try_new(PROOF_CLAIM_LEN + len) else {
+            return Result::Err(FrameDecodeError::Allocation)
+        }
+        buf
+    } else {
+        let Option::Some(buf) = MemBuffer::try_from_span(input) else { return Result::Err(FrameDecodeError::Allocation) }
+        buf
+    }
+    if mode == FRAME_MODE_PROOF {
+        data.slice(offset: 0, len: PROOF_CLAIM_LEN).copy_from(input.slice(offset: 0, len: PROOF_CLAIM_LEN))
+        data.slice(offset: PROOF_CLAIM_LEN, len: proof.len()).copy_from(proof)
+    }
+    Result::Ok(TxFrame {
+        mode, flags, target: if target == 0 { Option::None } else { Option::Some(target) },
+        execution_limit: read_uint(fields, 22, 8).downcast_unchecked(),
+        state_limit: read_uint(fields, 30, 8).downcast_unchecked(),
+        value: read_uint(fields, 38, 32),
+        data,
+    })
+}
+
+pub(ingot) fn decode(_ bytes: MemSpan, assertions: bool) -> Result<FrameDecodeError, FrameTx> {
+    if bytes.len() < TX_FIXED + 1 + PAYLOAD_FIXED || read_offset(bytes, 0) != TX_FIXED {
+        return Result::Err(FrameDecodeError::Malformed)
+    }
+    let proof_base = read_offset(bytes, 4)
+    if proof_base < TX_FIXED + 1 + PAYLOAD_FIXED || proof_base > bytes.len() || bytes[TX_FIXED] != 1 {
+        return Result::Err(FrameDecodeError::Malformed)
+    }
+    let fields = bytes.slice(offset: TX_FIXED + 1, len: proof_base - TX_FIXED - 1)
+    let proof_list = bytes.slice(offset: proof_base, len: bytes.len() - proof_base)
+    let nonce_base = read_offset(fields, 32)
+    let frame_base = read_offset(fields, 64)
+    let blobs_base = read_offset(fields, 132)
+    if nonce_base != PAYLOAD_FIXED || frame_base < nonce_base || blobs_base < frame_base || blobs_base > fields.len()
+        || (fields.len() - blobs_base) % 32 != 0 {
+        return Result::Err(FrameDecodeError::Malformed)
+    }
+    if frame_base != nonce_base { return Result::Err(FrameDecodeError::NonceKeys) }
+    let frame_list = fields.slice(offset: frame_base, len: blobs_base - frame_base)
+    let Option::Some(frame_count) = list_count(frame_list) else { return Result::Err(FrameDecodeError::Malformed) }
+    let Option::Some(proof_count) = list_count(proof_list) else { return Result::Err(FrameDecodeError::Malformed) }
+    var frames: MemVec<TxFrame> = MemVec::new()
+    var proof_index: usize = 0
+    for i in 0..frame_count {
+        let Option::Some(frame) = list_item(frame_list, count: frame_count, index: i) else {
+            return Result::Err(FrameDecodeError::Malformed)
+        }
+        let proof = if frame.len() >= 2 && frame[1] == FRAME_MODE_PROOF {
+            let Option::Some(item) = list_item(proof_list, count: proof_count, index: proof_index) else {
+                return Result::Err(FrameDecodeError::Malformed)
+            }
+            if i != proof_index { return Result::Err(FrameDecodeError::Malformed) }
+            proof_index += 1
+            item
+        } else {
+            frame.slice(offset: 0, len: 0)
+        }
+        let decoded = read_frame(frame, proof, assertions)?
+        if frames.try_push(decoded).is_err() { return Result::Err(FrameDecodeError::Allocation) }
+    }
+    if proof_index != proof_count { return Result::Err(FrameDecodeError::Malformed) }
+    var blobs: MemVec<u256> = MemVec::new()
+    for i in 0..(fields.len() - blobs_base) / 32 {
+        let offset = blobs_base + 32 * i
+        var hash: u256 = 0
+        for j in 0..32 { hash = (hash << 8) | fields[offset + j] as u256 }
+        if blobs.try_push(hash).is_err() { return Result::Err(FrameDecodeError::Allocation) }
+    }
+    Result::Ok(FrameTx {
+        chain_id: read_uint(fields, 0, 32),
+        nonce_keys: MemVec::new(),
+        nonce: read_uint(fields, 36, 8).downcast_unchecked(),
+        sender: read_address(fields, 44),
+        frames, max_fee: read_uint(fields, 68, 32), max_priority_fee_per_gas: read_uint(fields, 100, 32),
+        blob_versioned_hashes: blobs,
+    })
+}
+
+fn claim_data_root(_ frame: TxFrame) -> Option<u256> {
+    let _ = frame_size(frame)?
+    var claim = MemBuffer::try_new(PROOF_CLAIM_LEN + 4)?
+    claim.slice(offset: 0, len: PROOF_CLAIM_LEN).copy_from(frame.data.slice(offset: 0, len: PROOF_CLAIM_LEN))
+    let len = frame.data.len() - PROOF_CLAIM_LEN
+    if len as u256 > LENGTH_LIMIT { return Option::None }
+    for i in 0..4 {
+        claim[PROOF_CLAIM_LEN + i] = ((len as u256) >> ((3 - i) * 8) as u256).downcast_truncate()
+    }
+    Option::Some(bytes_root(claim.span()))
+}
+
+fn payload_root(_ tx: FrameTx) -> Option<u256> {
+    if tx.nonce_keys.len() != 0 || tx.frames.len() > MAX_FRAMES { return Option::None }
+    var frames: MemVec<u256> = MemVec::new()
+    for i in 0..tx.frames.len() {
+        let frame = ref tx.frames[i]
+        let data = if frame.mode == FRAME_MODE_PROOF { claim_data_root(frame)? } else { bytes_root(frame.data.span()) }
+        let root = union_one(container([
+            uint_root(frame.mode as u256, len: 1),
+            uint_root(frame.flags as u256, len: 1),
+            address_root(frame.target.unwrap_or(default: 0)),
+            gas_root(execution: frame.execution_limit, state: frame.state_limit),
+            uint_root(frame.value, len: 32),
+            data,
+        ]))
+        if frames.try_push(root).is_err() { return Option::None }
+    }
+    let empty: [u256; 0] = []
+    Option::Some(union_one(container([
+        uint_root(tx.chain_id, len: 32),
+        progressive_list(empty),
+        uint_root(tx.nonce as u256, len: 8),
+        address_root(tx.sender),
+        progressive_list(frames),
+        container([uint_root(tx.max_fee, len: 32), uint_root(tx.max_priority_fee_per_gas, len: 32)]),
+        progressive_list(tx.blob_versioned_hashes),
+    ])))
+}
+
+pub(ingot) fn sig_hash(_ tx: FrameTx) -> Option<u256> {
+    Option::Some(pair(payload_root(tx)?, DOMAIN_FRAME_TX))
+}
+
+pub fn tx_root(_ tx: FrameTx) -> Option<u256> {
+    let payload = payload_root(tx)?
+    var proofs: MemVec<u256> = MemVec::new()
+    for i in 0..tx.frames.len() {
+        let frame = ref tx.frames[i]
+        if frame.mode == FRAME_MODE_PROOF {
+            let root = bytes_root(frame.data.slice(offset: PROOF_CLAIM_LEN, len: frame.data.len() - PROOF_CLAIM_LEN))
+            if proofs.try_push(root).is_err() { return Option::None }
+        }
+    }
+    Option::Some(pair(payload, progressive_list(proofs)))
+}
+
+pub fn trie_value(_ root: u256) -> Option<MemBuffer> {
+    var bytes = MemBuffer::try_new(33)?
+    bytes[0] = FRAME_TX_TYPE
+    bytes.write_word(offset: 1, value: root)
+    Option::Some(bytes)
+}
+
+pub(ingot) fn tx_hash(_ tx: FrameTx) -> Option<u256> {
+    let bytes = trie_value(tx_root(tx)?)?
+    Option::Some(keccak256_word(bytes.span()))
+}
+
+#[test]
+fn frame_activation_pr12845_ssz_commitments() {
+    var data = MemBuffer::try_new(67).unwrap()
+    data.write_word(offset: 0, value: 0x1234)
+    data[64] = 0xaa
+    data[65] = 0xbb
+    data[66] = 0xcc
+    var frames = MemVec::new()
+    core::assert(frames.try_push(TxFrame {
+        mode: FRAME_MODE_PROOF, flags: 0, target: Option::Some(0x81a1), execution_limit: 3100,
+        state_limit: 0, value: 0, data,
+    }).is_ok())
+    let tx = FrameTx {
+        chain_id: (1 << 200) + 1, nonce_keys: MemVec::new(), nonce: 7, sender: 0x1111,
+        frames, max_fee: 1_000_000, max_priority_fee_per_gas: 0, blob_versioned_hashes: MemVec::new(),
+    }
+    let encoded = tx.encode<ingot::fork::Pr12845>().unwrap()
+    core::assert(FrameTx::decode<ingot::fork::HegotaDevnet0>(encoded.span()).is_err())
+    let decoded = FrameTx::decode<ingot::fork::Pr12845>(encoded.span()).unwrap()
+    core::assert(decoded.chain_id == tx.chain_id)
+    core::assert(decoded.frames[0].data.span() == tx.frames[0].data.span())
+    core::assert(decoded.encode<ingot::fork::Pr12845>().unwrap().span() == encoded.span())
+    core::assert(decoded.sig_hash<ingot::fork::Pr12845>().unwrap()
+                 == 0x142d196ef052469b4a565048ce1faadf881d83bd9d1929effc3928e5e13cf57f)
+    core::assert(tx_root(decoded).unwrap()
+                 == 0xdf0c18f68489ea3f7f84b377dd74c47ab65c8d0d3ce3dad96cd2b5793036d859)
+    core::assert(decoded.tx_hash<ingot::fork::Pr12845>().unwrap()
+                 == 0xc441f977612d49b6b4e18970eee5ecf4d633c96cac1a866e32b8aa37120d21a7)
+    let gas = ingot::frame::frame_intrinsic_gas_for<ingot::fork::Pr12845>(decoded).unwrap()
+    core::assert(gas.execution == 12803 && gas.calldata_floor == 21856)
+
+    var invalid = encoded
+    invalid[1] = 9
+    core::assert(FrameTx::decode<ingot::fork::Pr12845>(invalid.span()).is_err())
+}

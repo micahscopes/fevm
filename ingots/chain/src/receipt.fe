@@ -3,6 +3,7 @@ use fevm::frame::{FRAME_STATUS_FAILURE, FRAME_STATUS_SKIPPED, FRAME_STATUS_SUCCE
 use core::{MemBuffer, MemVec, Option}
 use fevm::{Bloom, ERR_REVERT, FrameReceipt, LogBuffer, OK, Receipt}
 use fevm::processor::TX_FRAME
+use fevm::ssz::{address_root, bytes_root, container, gas_root, pair, progressive_list, topics_root, uint_root, union_one}
 use fevm::status::VALID
 use fevm_rlp::Encoder
 use ingot::trie::Trie
@@ -59,6 +60,36 @@ pub fn encode_receipt(_ rlp: mut Encoder, _ receipt: Receipt, kind: u8) {
     rlp.words(bloom.words)
     encode_logs(mut rlp, receipt.logs)
     rlp.end(list)
+}
+
+/// EIPs PR #12845 receipt root. The trie value is type 6 followed by this root.
+pub fn frame_ssz_receipt_root(_ receipt: Receipt) -> Option<u256> {
+    var frames: MemVec<u256> = MemVec::new()
+    for i in 0..receipt.frame_receipts.len() {
+        let frame = ref receipt.frame_receipts[i]
+        var logs: MemVec<u256> = MemVec::new()
+        var index: u64 = 0
+        while index < frame.logs.len() {
+            let log = frame.logs.entry(index)
+            let topics = topics_root(log.topics, len: log.topic_count.downcast_unchecked())
+            let data = bytes_root(frame.logs.payload(index))
+            // Log is a conventional three-field SSZ container.
+            let root = pair(pair(address_root(log.address), topics), pair(data, 0))
+            if logs.try_push(root).is_err() { return Option::None }
+            index += 1
+        }
+        let root = union_one(container([
+            uint_root(frame.status as u256, len: 1),
+            gas_root(execution: frame.execution_gas, state: frame.state_gas),
+            progressive_list(logs),
+        ]))
+        if frames.try_push(root).is_err() { return Option::None }
+    }
+    Option::Some(union_one(container([
+        uint_root(receipt.cumulative_gas_used as u256, len: 8),
+        address_root(receipt.payer.unwrap_or(default: 0)),
+        progressive_list(frames),
+    ])))
 }
 
 // A receipt with `logs`, of a message that ended with `status`.

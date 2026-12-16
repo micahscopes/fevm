@@ -13,6 +13,7 @@ use ingot::block::{
 pub use ingot::block::{PQ_BUILDER_REGISTRATION_REQUEST, PQ_VALIDATOR_REGISTRATION_REQUEST}
 use ingot::constants::MAX_U256
 use ingot::fork::{HegotaDevnet0, Rules}
+use ingot::frame_ssz
 use ingot::keccak_wide
 use ingot::logs::LogBuffer
 use ingot::processor::{GAS_PER_BLOB, MAX_BLOBS_PER_TX}
@@ -414,7 +415,7 @@ pub struct FrameReceipt {
 /// Decoded EIP-8141 / EIP-8250 frame transaction payload. `nonce_keys` is empty before
 /// `BogotaProvisional` and holds up to 16 strictly increasing keys from `BogotaProvisional`.
 pub struct FrameTx {
-    pub chain_id: u64,
+    pub chain_id: u256,
     pub nonce_keys: MemVec<u256>,
     pub nonce: u64,
     pub sender: u256,
@@ -928,6 +929,7 @@ fn encode_frame<F: Rules>(_ rlp: mut Encoder, _ frame: TxFrame, elide_proof: boo
 
 fn encode_frame_tx_body<F: Rules>(_ tx: FrameTx, elide_proof: bool) -> Option<MemBuffer> {
     let _ = F::FRAME_DEPENDENCIES
+    if tx.chain_id > 0xffffffffffffffff { return Option::None }
     var rlp = Encoder::new()
     rlp.uint(FRAME_TX_TYPE as u256)
     let list = rlp.begin()
@@ -967,11 +969,12 @@ impl FrameTx {
     /// reserved flags >= 8, wrong field widths and non-canonical RLP.
     pub fn decode_payload<F: Rules>(_ payload: MemSpan) -> Result<FrameDecodeError, FrameTx> {
         let _ = F::FRAME_DEPENDENCIES
+        if F::SSZ_FRAME_TX { return frame_ssz::decode(payload, assertions: F::TX_ASSERTIONS) }
         let rlp = payload
         with (rlp) {
             var items = Decoder::new()
             let fields = mut items.list()
-            let chain_id = fields.u64()
+            let chain_id = fields.u64() as u256
             var nonce_keys_vec: MemVec<u256> = MemVec::new()
             var nonce_keys_listed = false
             var allocated = true
@@ -1059,12 +1062,16 @@ impl FrameTx {
 
     /// Encodes as `0x06 || RLP(payload)`.
     pub fn encode<F: Rules>(self) -> Option<MemBuffer> {
+        let _ = F::FRAME_DEPENDENCIES
+        if F::SSZ_FRAME_TX { return frame_ssz::encode(self) }
         encode_frame_tx_body<F>(self, elide_proof: false)
     }
 
     /// EIP-8141 canonical signature hash: `keccak256(0x06 || RLP(elided_tx))`, over the
     /// payload with the fields of `F`.
     pub fn sig_hash<F: Rules>(self) -> Option<u256> {
+        let _ = F::FRAME_DEPENDENCIES
+        if F::SSZ_FRAME_TX { return frame_ssz::sig_hash(self) }
         let encoded = encode_frame_tx_body<F>(self, elide_proof: true)?
         Option::Some(keccak256_word(encoded.span()))
     }
@@ -1082,6 +1089,8 @@ impl FrameTx {
     }
 
     pub fn witness_hash_for<F: Rules>(self) -> Option<u256> {
+        let _ = F::FRAME_DEPENDENCIES
+        if F::SSZ_FRAME_TX { return Option::None }
         var outer = Keccak256::new()
         for i in 0..self.frames.len() {
             let frame = ref self.frames[i]
@@ -1100,6 +1109,8 @@ impl FrameTx {
 
     /// EIP-8141 transaction hash: `keccak256(0x06 || RLP([sig_hash, witness_hash]))`.
     pub fn tx_hash<F: Rules>(self) -> Option<u256> {
+        let _ = F::FRAME_DEPENDENCIES
+        if F::SSZ_FRAME_TX { return frame_ssz::tx_hash(self) }
         let sig = self.sig_hash<F>()?
         let wit = self.witness_hash_for<F>()?
         var rlp = Encoder::new()
@@ -1227,8 +1238,9 @@ pub fn frame_intrinsic_gas_for<F: Rules>(_ tx: FrameTx) -> Option<FrameIntrinsic
         let frame = ref tx.frames[i]
         if pays_transfer(tx, frame) { transfers += 1 }
         standard_tokens += frame_data_tokens<F>(frame)?
-        content_bytes += frame_encoded_len(frame).downcast_unchecked()
+        if !F::SSZ_FRAME_TX { content_bytes += frame_encoded_len(frame).downcast_unchecked() }
     }
+    if F::SSZ_FRAME_TX { content_bytes = frame_ssz::floor_bytes(tx)? }
     let count: u128 = tx.frames.len().downcast_unchecked()
     var base = FRAME_TX_INTRINSIC_COST + FRAME_TX_PER_FRAME_COST * count + FRAME_TRANSFER_COST * transfers
     var floor_base = FRAME_TX_INTRINSIC_COST
@@ -1319,7 +1331,11 @@ pub fn validate_frame_tx<F: Rules>(_ tx: FrameTx, chain_id: u256, _ config: Conf
         if F::VERIFY_ONLY_APPROVAL && frame.mode != FRAME_MODE_VERIFY && frame.has_approval_scope() {
             return Result::Err(INVALID_FRAME)
         }
+        if F::SSZ_FRAME_TX && frame.target.is_some() && frame.target.unwrap_or(default: 0) == 0 {
+            return Result::Err(INVALID_FRAME)
+        }
         if frame.mode == FRAME_MODE_PROOF {
+            if F::SSZ_FRAME_TX && frame.target.is_none() { return Result::Err(INVALID_FRAME) }
             if i > 0 && tx.frames[i - 1].mode != FRAME_MODE_PROOF { return Result::Err(INVALID_FRAME) }
             if frame.flags != 0 || frame.state_limit != 0 { return Result::Err(INVALID_FRAME) }
             if proof_claim_layout<F>(frame.data.span()).is_none() { return Result::Err(INVALID_FRAME) }

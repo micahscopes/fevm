@@ -5,15 +5,28 @@ use fevm::{
     Block, BlockChanges, BlockEnv, BlockError, BlockOutput, Config, Evm, Fork, Receipt, StateSource, Withdrawal,
     WorldState,
 }
+use fevm::{TxRequest, frame_ssz}
 use fevm::status::{ERR_HOST_ALLOCATION, VALID, is_evm_outcome}
 use fevm::trace::Tracer
 use fevm_rlp::Decoder
 use ingot::header::{Header, HeaderError}
-use ingot::receipt::encode_receipt
+use ingot::receipt::{encode_receipt, frame_ssz_receipt_root}
 use ingot::schedule::Schedule
 use ingot::state_trie::{NodeSource, Nodes, StateTrie, world_account}
 use ingot::transaction::{TxError, decode_transaction_at}
 use ingot::trie::Trie
+
+fn record_ssz_transaction(_ trie: mut Trie, _ request: TxRequest) -> bool {
+    let Option::Some(ref tx) = request.frame_tx() else { return false }
+    let Option::Some(root) = frame_ssz::tx_root(tx) else { return false }
+    let Option::Some(value) = frame_ssz::trie_value(root) else { return false }
+    trie.item().raw(value.span())
+    true
+}
+
+fn ssz_receipt_value(_ receipt: Receipt) -> Option<core::MemBuffer> {
+    frame_ssz::trie_value(frame_ssz_receipt_root(receipt)?)
+}
 
 // EIP-7934: the longest block RLP, 10 MiB less a 2 MiB margin.
 const MAX_RLP_BLOCK_SIZE: usize = 8_388_608
@@ -244,20 +257,33 @@ pub fn run_with_zero_nonce_accounts<S: StateSource, T: Tracer>(
         // malleable, and clients reject it.
         let typed = !transactions.is_list()
         let tx = next_transaction(mut transactions)
-        transactions_trie.item().raw(tx)
+        let ssz_frame = block.fork().ssz_frame_tx() && tx.len() != 0 && tx[0] == fevm::frame::FRAME_TX_TYPE
+        if !ssz_frame { transactions_trie.item().raw(tx) }
         let decoded = if typed && tx.len() != 0 && tx[0] >= 0xc0 { Result::Err(TxError::Malformed) }
             else { decode_transaction_at(fork: block.fork(), tx) }
         fault = match decoded {
             Result::Err(TxError::Allocation) => Option::Some(Import::Failed(ALLOCATION)),
             Result::Err(error) => Option::Some(Import::Invalid(InvalidBlock::Undecodable(index, error))),
             Result::Ok((request, _)) => {
+                if ssz_frame && !record_ssz_transaction(mut transactions_trie, request) {
+                    fault = Option::Some(Import::Failed(ALLOCATION))
+                    break
+                }
                 let receipt = block.transact(request, mut tracer)
                 if receipt.invalid != VALID {
                     Option::Some(Import::Invalid(InvalidBlock::Transaction(index, receipt.invalid)))
                 } else if !is_evm_outcome(receipt.status) {
                     Option::Some(Import::Failed(HostFailure::Status(receipt.status)))
                 } else {
-                    encode_receipt(mut receipts_trie.item(), receipt, kind: request.env.kind)
+                    if ssz_frame {
+                        let Option::Some(value) = ssz_receipt_value(receipt) else {
+                            fault = Option::Some(Import::Failed(ALLOCATION))
+                            break
+                        }
+                        receipts_trie.item().raw(value.span())
+                    } else {
+                        encode_receipt(mut receipts_trie.item(), receipt, kind: request.env.kind)
+                    }
                     if receipts.try_push(receipt).is_ok() { Option::None }
                         else { Option::Some(Import::Failed(ALLOCATION)) }
                 }
