@@ -89,7 +89,7 @@ pub fn run(_ dir: MemSpan) -> Result<MemBuffer, ()> uses (fs: Fs, out: mut Stdou
 // ethereum/lean-sphincs 27c690a. The generator emits four ABI words on
 // one line and the signature literal on the next. Check the source hash
 // before slicing, so changes in the generated layout cannot go unnoticed.
-pub fn run_160(_ file: MemSpan) -> Result<MemBuffer, ()> uses (fs: Fs, out: mut Stdout) {
+pub fn run_160(_ file: MemSpan, _ mutations: bool) -> Result<MemBuffer, ()> uses (fs: Fs, out: mut Stdout) {
     let source = named(file, fs.read(file))?
     var digest = Sha256::new()
     digest.update(source.span(), offset: 0, len: source.len())
@@ -110,9 +110,13 @@ pub fn run_160(_ file: MemSpan) -> Result<MemBuffer, ()> uses (fs: Fs, out: mut 
             key.extend_from(hex_bytes(words.span().slice(offset: 70, len: 40))?.span())
             var message = hex_bytes(words.span().slice(offset: 138, len: 64))?
             message.extend_from(hex_bytes(words.span().slice(offset: 206, len: 16))?.span())
-            let sig = hex_bytes(line.slice(offset: 16, len: 13544))?
+            var sig = hex_bytes(line.slice(offset: 16, len: 13544))?
             if leansphincs_compact::verify_160(public_key: key.span(), message: message.span(), signature: sig.span()) != expected {
                 return Result::Err(format!(file, ": unexpected result at vector ", passed + rejected))
+            }
+            if expected && mutations {
+                check_mutations(mut key, mut message, mut sig)?
+                println!("checked 7508 mutations for valid signature ", passed)
             }
             if expected { passed += 1 } else { rejected += 1 }
         }
@@ -121,5 +125,43 @@ pub fn run_160(_ file: MemSpan) -> Result<MemBuffer, ()> uses (fs: Fs, out: mut 
         return Result::Err(format!(file, ": incomplete verifier corpus"))
     }
     println!(file, ": ", passed, " verified, ", rejected, " invalid signatures")
+    Result::Ok(())
+}
+
+// The native interface has no ABI padding. Flip every key and message bit,
+// one bit per signature byte, then every bit in the three counters.
+fn check_mutations(_ key: mut MemBuffer, _ message: mut MemBuffer, _ sig: mut MemBuffer) -> Result<MemBuffer, ()> {
+    let masks = [1 as u8, 2, 4, 8, 16, 32, 64, 128]
+    for i in 0..320 {
+        let mask = masks[i % 8]
+        key[i / 8] ^= mask
+        if leansphincs_compact::verify_160(public_key: key.span(), message: message.span(), signature: sig.span()) {
+            return Result::Err(format!("accepted changed key bit ", i))
+        }
+        key[i / 8] ^= mask
+        message[i / 8] ^= mask
+        if leansphincs_compact::verify_160(public_key: key.span(), message: message.span(), signature: sig.span()) {
+            return Result::Err(format!("accepted changed message bit ", i))
+        }
+        message[i / 8] ^= mask
+    }
+    for i in 0..sig.len() {
+        let mask = masks[i % 8]
+        sig[i] ^= mask
+        if leansphincs_compact::verify_160(public_key: key.span(), message: message.span(), signature: sig.span()) {
+            return Result::Err(format!("accepted changed signature byte ", i))
+        }
+        sig[i] ^= mask
+    }
+    for offset in [3760 as usize, 4664, 5568] {
+        for i in 0..32 {
+            let mask = masks[i % 8]
+            sig[offset + i / 8] ^= mask
+            if leansphincs_compact::verify_160(public_key: key.span(), message: message.span(), signature: sig.span()) {
+                return Result::Err(format!("accepted changed counter at ", offset, " bit ", i))
+            }
+            sig[offset + i / 8] ^= mask
+        }
+    }
     Result::Ok(())
 }

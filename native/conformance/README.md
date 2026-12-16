@@ -399,6 +399,9 @@ The optional final argument supplies the generated Solidity tests for the
 10 valid and 27 invalid signatures for native verification. This covers
 the named signature inputs. The Solidity loops that mutate calldata and
 the digit sum test are outside this replay.
+Append `--mutations` after the Solidity file to exercise every bit of the
+raw key and message, one bit of every signature byte and every counter bit.
+This adds 7,508 verification calls per valid signature.
 
 The mixed-signatures case checks both signing hashes and the expected claim
 bytes, then runs the signed transaction with the compiled
