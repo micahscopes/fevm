@@ -1,0 +1,216 @@
+// Replays pinned upstream hashes under the corresponding FEVM transaction rules.
+use core::{MemBuffer, MemSpan, MemVec, Option}
+use core::hash::{keccak256_word, sha256_word}
+use core::num::swap_bytes
+use fevm::{BogotaProvisional, Fork, FrameTx, HegotaDevnet0, Pq40, Pq40Keyed, Pr12845, Pr12845Keyed, Pr12930, Rules, frame_ssz, ssz}
+use fevm::frame::{FrameDecodeError, FRAME_MODE_PROOF, PROOF_CLAIM_LEN}
+use fevm_chain::{TxError, decode_transaction_at}
+use ingot::conformance::hex_bytes
+use ingot::named
+use json::{Value, parse}
+use std::env::Args
+use std::fs::Fs
+use std::io::Stdout
+use std::text
+
+const EIP8141_SHA256: u256 = 0x3a5360d7a05b1139e922e84ea5a9d1f4efe0c6f032a3a99df54b395c5316200d
+const PR12930_SHA256: u256 = 0x5df947765af8d0b8dbe527395372acb489b41a5fcc9dd194919a32a8dffcd643
+const PQ40_KEYED_SHA256: u256 = 0x53fc80be1a49efcc0a5bdab18b0c2a073e40c69e36f1c8d8d25c7ffd8f4e9b64
+const PQ40_SHA256: u256 = 0x09fa2c9efc010edae93a7ec2ff615b0097f197b98e9ec43659deb1b47f6dde35
+const SSZ_KEYED_SHA256: u256 = 0xaffcd53551d19a3ca5c0d4133e6ef6cb9eeebdc6d3aab489b34e75d083add5f2
+const SSZ_SHA256: u256 = 0xee8fe940578531a72879cb555955c1eafe5a1fcc820ca9151c9c2e84c80bdb58
+const EIP8250_SHA256: u256 = 0x47fa2bd6c295fd5f03032a7852cf2517c784f3ab9014291f021df2fe158b160b
+
+fn hash(_ expected: Value) -> Result<MemBuffer, u256> {
+    let bytes = hex_bytes(expected.text())?
+    if bytes.len() != 32 {
+        return Result::Err(format!("expected a 32-byte hash, got ", bytes.len(), " bytes"))
+    }
+    Result::Ok(bytes.span().read_word(0))
+}
+
+fn check_hash(_ field: MemSpan, _ actual: u256, _ expected: Value) -> Result<MemBuffer, ()> {
+    let want = hash(expected)?
+    if actual != want {
+        return Result::Err(format!(field, " expected 0x", text::hex(want, 32), ", got 0x", text::hex(actual, 32)))
+    }
+    Result::Ok(())
+}
+
+pub fn check_case<F: Rules>(_ row: Value, _ raw: MemSpan) -> Result<MemBuffer, bool> {
+    let Result::Ok(tx) = FrameTx::decode<F>(raw) else {
+        return Result::Err(format!("transaction decode failed"))
+    }
+    let Option::Some(encoded) = tx.encode<F>() else {
+        return Result::Err(format!("transaction encode failed"))
+    }
+    if encoded.span() != raw {
+        return Result::Err(format!("canonical transaction round trip differed"))
+    }
+    let (Option::Some(sig_hash), Option::Some(tx_hash)) = (tx.sig_hash<F>(), tx.tx_hash<F>()) else {
+        return Result::Err(format!("could not compute the signing or transaction hash"))
+    }
+    check_hash("sigHash".span(), sig_hash, row["sigHash"])?
+    check_hash("txHash".span(), tx_hash, row["txHash"])?
+    let Result::Ok((_, chain_hash)) = decode_transaction_at(fork: F::FORK, raw) else {
+        return Result::Err(format!("chain transaction dispatch rejected the frame"))
+    }
+    check_hash("chain txHash".span(), chain_hash, row["txHash"])?
+    let Result::Err(TxError::UnknownType) = decode_transaction_at(fork: Fork::Amsterdam, raw) else {
+        return Result::Err(format!("Amsterdam unexpectedly accepted a frame transaction"))
+    }
+
+    if F::SSZ_FRAME_TX {
+        check_ssz(tx, row, sig_hash)?
+        if F::KEYED_NONCES {
+            let Option::Some(keys) = frame_ssz::nonce_keys_root(tx.nonce_keys) else {
+                return Result::Err(format!("nonce key root allocation failed"))
+            }
+            check_hash("nonceKeysHash".span(), keys, row["nonceKeysHash"])?
+            if tx.nonce_keys.len() != 0 {
+                let Result::Err(FrameDecodeError::NonceKeys) = FrameTx::decode<Pr12845>(raw) else {
+                    return Result::Err(format!("base SSZ must reject reserved nonce keys"))
+                }
+                return Result::Ok(true)
+            }
+        }
+        return Result::Ok(false)
+    }
+    if F::WIDE_SIGNING {
+        let wide = hex_bytes(row["wideSigHash"].text())?
+        let Option::Some((head, tail)) = tx.sig_hash_40<F>() else {
+            return Result::Err(format!("could not compute the wide signing hash"))
+        }
+        if wide.len() != 40 || head != wide.span().read_word(0) ||
+            tail != swap_bytes(wide.span().read_le<u64>(32)) {
+            return Result::Err(format!("wide signing hash differed"))
+        }
+    }
+    let Option::Some(witness) = tx.witness_hash_for<F>() else {
+        return Result::Err(format!("could not compute the witness hash"))
+    }
+    check_hash("witnessHash".span(), witness, row["witnessHash"])?
+    let digests = ref row["proofDigests"]
+    var i: usize = 0
+    for ref frame in tx.frames {
+        if frame.mode == FRAME_MODE_PROOF {
+            let data = frame.data.span()
+            // The fixture's proof digests independently check the preimage boundaries.
+            let start = if F::VARIABLE_CLAIMS {
+                2 + data[0] as usize + data[1] as usize
+            } else {
+                PROOF_CLAIM_LEN
+            }
+            if data.len() < start {
+                return Result::Err(format!("incomplete proof claim"))
+            }
+            let proof = data.slice(offset: start, len: data.len() - start)
+            check_hash("proofDigests".span(), keccak256_word(proof), digests[i])?
+            i += 1
+        }
+    }
+    var expected: usize = 0
+    for ref _digest in digests.items() {
+        expected += 1
+    }
+    if i != expected {
+        return Result::Err(format!("expected ", expected, " proof digests, got ", i))
+    }
+    if F::KEYED_NONCES && tx.nonce_keys.len() != 0 {
+        let Result::Err(FrameDecodeError::NonceKeys) = FrameTx::decode<HegotaDevnet0>(raw) else {
+            return Result::Err(format!("expected Hegota devnet 0 to reject reserved nonce keys"))
+        }
+        return Result::Ok(true)
+    }
+    if F::VARIABLE_CLAIMS && i > 0 {
+        let Result::Ok(legacy) = FrameTx::decode<HegotaDevnet0>(raw) else {
+            return Result::Err(format!("devnet 0 could not decode the shared RLP envelope"))
+        }
+        let Option::Some(legacy_hash) = legacy.sig_hash<HegotaDevnet0>() else {
+            return Result::Err(format!("could not compute the devnet 0 signing hash"))
+        }
+        if legacy_hash == sig_hash {
+            return Result::Err(format!("expected Hegota devnet 0 to use a distinct signing hash"))
+        }
+        return Result::Ok(true)
+    }
+    Result::Ok(false)
+}
+
+fn check_ssz(_ tx: FrameTx, _ row: Value, _ signing_hash: u256) -> Result<MemBuffer, ()> {
+    let Option::Some(root) = frame_ssz::tx_root(tx) else {
+        return Result::Err(format!("could not compute the transaction root"))
+    }
+    check_hash("txRoot".span(), root, row["txRoot"])?
+    let payload = hash(row["payloadRoot"])?
+    // SigningData merkleizes the payload root and the draft's 0x06000008 domain.
+    if ssz::pair(payload, 0x06000008 << 224) != signing_hash {
+        return Result::Err(format!("the expected payload root did not produce the signing hash"))
+    }
+
+    let expected = ref row["proofRoots"]
+    var roots: MemVec<u256> = MemVec::new()
+    for ref frame in tx.frames {
+        if frame.mode == FRAME_MODE_PROOF {
+            let data = frame.data.span()
+            if data.len() < PROOF_CLAIM_LEN {
+                return Result::Err(format!("incomplete SSZ proof claim"))
+            }
+            let proof = data.slice(offset: PROOF_CLAIM_LEN, len: data.len() - PROOF_CLAIM_LEN)
+            let root = ssz::bytes_root(proof)
+            check_hash("proofRoots".span(), root, expected[roots.len()])?
+            roots.push(root)
+        }
+    }
+    check_hash("proofsRoot".span(), ssz::progressive_list(roots), row["proofsRoot"])
+}
+
+fn check_suite<F: Rules>(_ path: MemSpan, _ sha256: u256, _ expected: usize, _ expected_legacy_checks: usize)
+    -> Result<MemBuffer, ()>
+uses (fs: Fs, out: mut Stdout)
+{
+    let data = named(path, fs.read(path))?
+    if sha256_word(data.span()) != sha256 {
+        return Result::Err(format!(path, ": SHA-256 differs from the pinned EthLib fixture"))
+    }
+    let rows = named(path, parse(data.span()))?
+    var passed: usize = 0
+    var legacy_checks: usize = 0
+    for ref row in rows.items() {
+        let name = ref row["name"]
+        let raw = named(name, hex_bytes(row["rawTransaction"].text()))?
+        if named(name, check_case<F>(row, raw.span()))? {
+            legacy_checks += 1
+        }
+        passed += 1
+    }
+    if passed != expected || legacy_checks != expected_legacy_checks {
+        return Result::Err(format!(path, ": unexpected case counts ", passed, " hashes, ", legacy_checks, " legacy checks"))
+    }
+    println!(path, ": ", passed, " hash vectors passed, ", legacy_checks, " legacy checks passed")
+    Result::Ok(())
+}
+
+pub fn run() -> Result<MemBuffer, ()> uses (args: Args, fs: Fs, out: mut Stdout) {
+    if args.count() != 4 {
+        return Result::Err(format!("usage: fevm_tools frame-vectors <hash fixture directory> <leanSPHINCS verify directory>"))
+    }
+    let dir = args.get(2)
+    let eip8141 = format!(dir, "/eip8141_transaction_hash_vectors.json")
+    let eip8250 = format!(dir, "/eip8250_transaction_hash_vectors.json")
+    let pr12930 = format!(dir, "/pr12930_transaction_hash_vectors.json")
+    check_suite<HegotaDevnet0>(eip8141.span(), EIP8141_SHA256, 5, 0)?
+    check_suite<BogotaProvisional>(eip8250.span(), EIP8250_SHA256, 7, 6)?
+    check_suite<Pr12930>(pr12930.span(), PR12930_SHA256, 8, 7)?
+    let wide = format!(dir, "/pr12931-eip8141.json")
+    let ssz = format!(dir, "/pr12845-eip8141.json")
+    check_suite<Pq40>(wide.span(), PQ40_SHA256, 11, 10)?
+    let wide_keyed = format!(dir, "/pr12931-eip8250.json")
+    check_suite<Pq40Keyed>(wide_keyed.span(), PQ40_KEYED_SHA256, 7, 6)?
+    check_suite<Pr12845>(ssz.span(), SSZ_SHA256, 5, 0)?
+    let keyed = format!(dir, "/pr12845-eip8250.json")
+    check_suite<Pr12845Keyed>(keyed.span(), SSZ_KEYED_SHA256, 7, 6)?
+    ingot::sphincs_vectors::run(args.get(3).span())?
+    let mixed = format!(dir, "/mixed-signatures.json")
+    ingot::mixed_signatures::run(mixed.span())
+}

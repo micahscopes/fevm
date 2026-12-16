@@ -36,6 +36,10 @@ uses (args: Args, fs: mut Fs, proc: mut Spawn, clock: Clock, out: mut Stdout)
         accept::run(accept::Options::parse()?)
     } else if tool == "conformance" {
         conformance::run(conformance::Options::parse()?)
+    } else if tool == "frame-vectors" {
+        frame_vectors::run()
+    } else if tool == "transaction-vectors" {
+        transaction_vectors::run()
     } else if tool == "witness" {
         replay::run(replay::Options::parse()?)
     } else if tool == "bench" {
@@ -57,6 +61,8 @@ fn usage() -> Result<MemBuffer, ()> {
             "       fevm_tools conformance --fe <compiler> | --executable <driver> --fixtures <state_tests> ",
             "--out <directory> [--level 0|1|2] [--jobs <count>] [--timeout <seconds>] [--select <part>...] ",
             "[--fork <fork>...] [--lazy] [--stateless | --paths]\n",
+            "       fevm_tools frame-vectors <hash fixture directory> <leanSPHINCS verify directory>\n",
+            "       fevm_tools transaction-vectors [--hegota-v0.1.0] <transaction fixture directory>\n",
             "       fevm_tools witness --fe <compiler> | --executable <driver> [--replay <directory>...] ",
             "[--execution-witness <directory>... --chain <id>] --out <directory> [--level 0|1|2] [--jobs <count>] ",
             "[--paths]\n",

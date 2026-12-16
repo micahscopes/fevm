@@ -57,6 +57,7 @@ pub struct Options {
     select: MemVec<Arg>,
     // The forks and networks to run; all that fevm runs if none.
     forks: MemVec<Arg>,
+    hegota_v010: bool,
     // Whether `fevm_lazy` is the driver, which runs each state test again
     // over a lazy world.
     lazy: bool,
@@ -76,12 +77,17 @@ impl Options {
         var jobs: Option<u64> = Option::None
         var timeout: u64 = 120
         var select: MemVec<Arg> = MemVec::new()
+        var hegota_v010 = false
         var lazy = false
         var run = blocks::ChainRun::Chain
         var i: usize = 2
         while i < args.count() {
             let name = args.get(i)
             i += 1
+            if name == "--hegota-v0.1.0" {
+                hegota_v010 = true
+                continue
+            }
             if name == "--lazy" {
                 lazy = true
                 continue
@@ -146,7 +152,7 @@ impl Options {
         match (fixtures, out) {
             (Option::Some(fixtures), Option::Some(out)) => Result::Ok(
                 Options {
-                    fe, executable, fixtures, out, level, jobs, timeout, select, forks, lazy: lazy || !run.is_chain(),
+                    fe, executable, fixtures, out, level, jobs, timeout, select, forks, hegota_v010, lazy: lazy || !run.is_chain(),
                     run,
                 },
             ),
@@ -345,10 +351,14 @@ pub fn put_pre(_ out: mut MemBuffer, _ alloc: Value) -> Result<MemBuffer, ()> {
 // The driver's binary case format for running `test` by the rules of `fork`;
 // integers and lengths are big endian.
 pub fn encode(_ test: Value, _ indexes: Indexes, fork: u8, network: MemSpan, cap: u64) -> Result<MemBuffer, MemBuffer> {
+    encode_state(test, indexes, fork: fork, network: network, cap: cap, raw: Option::None)
+}
+
+fn encode_state(_ test: Value, _ indexes: Indexes, fork: u8, network: MemSpan, cap: u64, raw: Option<MemBuffer>) -> Result<MemBuffer, MemBuffer> {
     let env = ref test["env"]
     let tx = ref test["transaction"]
     var out = MemBuffer::empty()
-    out.push(5)
+    out.push(if raw.is_some() { 12 } else { 5 })
     out.push(fork)
     put_number(mut out, env["currentCoinbase"], 20)?
     put_number(mut out, env["currentNumber"], 32)?
@@ -367,6 +377,10 @@ pub fn encode(_ test: Value, _ indexes: Indexes, fork: u8, network: MemSpan, cap
     put(mut out, number_or(env, "slotNumber", 0)?, 32)?
     put(mut out, cap as u256, 8)?
     put_pre(mut out, test["pre"])?
+    if let Option::Some(ref bytes) = raw {
+        out.extend_from(bytes.span())
+        return Result::Ok(out)
+    }
     let kind = tx_kind(tx)
     out.push(kind)
     out.push(tx.has("chainId") as u8)
@@ -582,16 +596,22 @@ struct Expect {
     // fixtures since v21.0.2 give for valid transactions.
     gas_used: Option<u256>,
     succeeded: Option<bool>,
+    frame_rlp: Option<MemBuffer>,
 }
 
 impl Expect {
     fn of(_ post: Value) -> Result<MemBuffer, Self> {
         let logs = ref post["logs"]
         var gas_used: Option<u256> = Option::None
+        var frame_rlp: Option<MemBuffer> = Option::None
         var succeeded: Option<bool> = Option::None
         if let Option::Some(ref receipt) = post.get("receipt") {
             gas_used = Option::Some(number(receipt["cumulativeGasUsed"])?)
-            succeeded = receipt["status"].as_bool()
+            if receipt.has("frameReceipts") {
+                frame_rlp = Option::Some(MemBuffer::from_span(receipt["rlp"].text()))
+            } else {
+                succeeded = receipt["status"].as_bool()
+            }
         }
         Result::Ok(
             Expect {
@@ -606,7 +626,7 @@ impl Expect {
                 logs_hash: number(logs)?,
                 state: expected_state(post["state"])?,
                 gas_used,
-                succeeded,
+                succeeded, frame_rlp,
             },
         )
     }
@@ -693,6 +713,16 @@ fn check(_ expect: Expect, _ output: Output, timeout: u64, lazy: bool) -> Result
     }
     if let Option::Some(succeeded) = expect.succeeded && (status == "success") != succeeded {
         verdict.problems.push(format!("status ", status, ", expected ", if succeeded { "success" } else { "failure" }))
+    }
+    if let Option::Some(ref expected_rlp) = expect.frame_rlp {
+        match result.get("frame_rlp") {
+            Option::Some(ref actual) => {
+                if actual.text() != expected_rlp.span() {
+                    verdict.problems.push(format!("frame receipt ", actual.text(), " != ", expected_rlp))
+                }
+            },
+            Option::None => verdict.problems.push(format!("missing frame receipt")),
+        }
     }
     state_difference(expect.state, observed_state(result)?, mut verdict.problems)
     match result.get("lazy") {
@@ -1010,6 +1040,7 @@ uses (fs: mut Fs, proc: mut Spawn, clock: Clock, out: mut Stdout)
     )?
     report.set("dirty", Value::Bool(!changes.is_empty()))
     report.set("level", Value::string(options.level))
+    report.set("hegota_v010", Value::Bool(options.hegota_v010))
     report.set("lazy", Value::Bool(options.lazy))
     report.set("stateless", Value::Bool(options.run.is_stateless()))
     if options.run.is_paths() { report.set("paths", Value::Bool(true)) }
@@ -1082,7 +1113,7 @@ uses (fs: mut Fs, proc: mut Spawn, clock: Clock, out: mut Stdout)
             let (expect, input) = if member.value.has("blocks") {
                 let expect = named(what, blocks::ChainExpect::of(member.value))?
                 let forks = blocks::forks(case.network.span()).unwrap()
-                let input = named(what, blocks::encode(member.value, forks, run: options.run))?
+                let input = named(what, blocks::encode(member.value, forks, run: options.run, hegota_v010: options.hegota_v010))?
                 (Expected::Chain(expect), input)
             } else {
                 let entry = ref member.value["post"].members()[fork].value[case.index]
@@ -1093,9 +1124,12 @@ uses (fs: mut Fs, proc: mut Spawn, clock: Clock, out: mut Stdout)
                     lines.push(case.row(Verdict::new(SIGNATURE), took: Duration::from_nanos(0)))
                     continue
                 }
-                let rules = fork_selection::parse(case.network.span())?
-                (Expected::Post(expect), named(what, encode(
-                    member.value, Indexes::of(entry), fork: rules.wire_byte(), network: case.network.span(), cap: TX_GAS_LIMIT_CAP,
+                let rules = blocks::fixture_rules(case.network.span(), options.hegota_v010).unwrap()
+                let raw = if member.value["transaction"].has("frames") {
+                    Option::Some(named(what, hex_bytes(entry["txbytes"].text()))?)
+                } else { Option::None }
+                (Expected::Post(expect), named(what, encode_state(
+                    member.value, Indexes::of(entry), fork: rules, network: case.network.span(), cap: TX_GAS_LIMIT_CAP, raw: raw,
                 ))?)
             }
             let child = named(

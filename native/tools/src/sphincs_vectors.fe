@@ -1,0 +1,87 @@
+// The pinned EthLib leanSPHINCS-144 verification corpus.
+use core::{MemBuffer, MemSpan, MemVec}
+use core::hash::Sha256
+use fevm_precompiles::leansphincs_compact::{self, MSG_LEN, PK_LEN, SIGNATURE_LEN}
+use ingot::conformance::hex_bytes
+use ingot::named
+use std::fs::Fs
+use std::io::Stdout
+
+const VERIFY_SHA256: u256 = 0x18e639bd2a67873ab58cf820c9b2d2446b8e069ebe55cd6f7d3e5d0d6107ea8a
+
+// This fixture format has three quoted, single-line hex fields and one output.
+fn bytes(_ line: MemSpan, _ prefix: MemSpan) -> Result<MemBuffer, MemBuffer> {
+    if !line.starts_with(prefix) || !line.ends_with("'") {
+        return Result::Err(format!("expected ", prefix, "<hex>'"))
+    }
+    hex_bytes(line.slice(offset: prefix.len(), len: line.len() - prefix.len() - 1))
+}
+
+fn check(_ fixture: MemSpan) -> Result<MemBuffer, usize> {
+    var lines: MemVec<MemBuffer> = MemVec::new()
+    for ref line in fixture.lines() {
+        lines.push(MemBuffer::from_span(line))
+    }
+    if lines.len() != 5 || lines[0] != "input:" {
+        return Result::Err(format!("invalid leanSPHINCS fixture"))
+    }
+    let key = bytes(lines[1].span(), "  public_key: '".span())?
+    let message = bytes(lines[2].span(), "  message: '".span())?
+    let signature = bytes(lines[3].span(), "  signature: '".span())?
+    let valid_length = key.len() == PK_LEN && message.len() == MSG_LEN && signature.len() == SIGNATURE_LEN
+    let verified = leansphincs_compact::verify(public_key: key.span(), message: message.span(), signature: signature.span())
+    if lines[4] == "output: true" && valid_length && verified {
+        Result::Ok(0)
+    } else if lines[4] == "output: false" && valid_length && !verified {
+        Result::Ok(1)
+    } else if lines[4] == "output: null" && !valid_length && !verified {
+        Result::Ok(2)
+    } else {
+        Result::Err(format!(lines[4], ", got valid input length ", valid_length, " and verification ", verified))
+    }
+}
+
+pub fn run(_ dir: MemSpan) -> Result<MemBuffer, ()> uses (fs: Fs, out: mut Stdout) {
+    let cases = [
+        MemBuffer::from_span("verify_long_signature".span()),
+        MemBuffer::from_span("verify_short_message".span()),
+        MemBuffer::from_span("verify_short_public_key".span()),
+        MemBuffer::from_span("verify_short_signature".span()),
+        MemBuffer::from_span("verify_tampered_bottom_chain_value".span()),
+        MemBuffer::from_span("verify_tampered_bottom_counter".span()),
+        MemBuffer::from_span("verify_tampered_bottom_sibling".span()),
+        MemBuffer::from_span("verify_tampered_fors_path_node".span()),
+        MemBuffer::from_span("verify_tampered_fors_secret".span()),
+        MemBuffer::from_span("verify_tampered_middle_chain_value".span()),
+        MemBuffer::from_span("verify_tampered_middle_counter".span()),
+        MemBuffer::from_span("verify_tampered_middle_sibling".span()),
+        MemBuffer::from_span("verify_tampered_randomizer".span()),
+        MemBuffer::from_span("verify_tampered_top_chain_value".span()),
+        MemBuffer::from_span("verify_tampered_top_counter".span()),
+        MemBuffer::from_span("verify_tampered_top_last_sibling".span()),
+        MemBuffer::from_span("verify_tampered_top_sibling".span()),
+        MemBuffer::from_span("verify_valid_known_answer".span()),
+        MemBuffer::from_span("verify_wrong_message".span()),
+        MemBuffer::from_span("verify_wrong_padding".span()),
+        MemBuffer::from_span("verify_wrong_pk_seed".span()),
+        MemBuffer::from_span("verify_wrong_root".span()),
+    ]
+    var fixtures: MemVec<MemBuffer> = MemVec::new()
+    var digest = Sha256::new()
+    for ref name in cases {
+        let file = format!(dir, "/", name, "/data.yaml")
+        let fixture = named(file, fs.read(file))?
+        digest.update(fixture.span(), offset: 0, len: fixture.len())
+        fixtures.push(fixture)
+    }
+    if digest.finish_word() != VERIFY_SHA256 {
+        return Result::Err(format!(dir, ": SHA-256 differs from the pinned EthLib verification corpus"))
+    }
+    var count: [usize; 3] = [0; 3]
+    for i in 0..fixtures.len() {
+        let outcome = named(cases[i], check(fixtures[i].span()))?
+        count[outcome] += 1
+    }
+    println!(dir, ": ", count[0], " verified, ", count[1], " invalid signatures, ", count[2], " malformed inputs")
+    Result::Ok(())
+}

@@ -1,0 +1,100 @@
+// Official mixed secp256k1 and leanSPHINCS-160 signatures from EIPs PR #12932.
+use core::{MemBuffer, MemSpan, Option}
+use core::hash::sha256_word
+use fevm::{Config, Evm, Fork, FrameTx, Pq40, Pr12930, Receipt, TxRequest, WorldState, default_block_env}
+use fevm::frame::FRAME_STATUS_SUCCESS
+use fevm::status::{INVALID_CLAIM, OK, VALID, invalid_name}
+use ingot::conformance::hex_bytes
+use ingot::frame_vectors::check_case
+use ingot::named
+use json::parse
+use std::fs::Fs
+use std::io::Stdout
+
+const FIXTURE_SHA256: u256 = 0x94824c5d5cf566431f849ab4fa102bebee39542797025d444ae8fed60dcb77ab
+
+fn execute(_ tx: own FrameTx, _ fork: Fork, _ code: MemSpan) -> Result<MemBuffer, Receipt> {
+    // Sonatina fae1e95a, variable_claim_query.sntn compiled at -O2.
+    let query = hex_bytes("0x60606040523660208110156015575f5f5260205ff35b6020900380602060603760605f35b45f5260205ff3".span())?
+    // MixedClaim.run(), built with Fe for bogota+12930+12931+12932.
+    let account = hex_bytes("0x6060604052600436106025575f3560e01c63c04062268114601e576025565b5034156029575b5f5ffd5b60206060536020606153737e5f4552091a69125d5dfcb7b8c2659029395bdf6062526008b0608252604260606181a1b41560635760016065565b5f5b5f5260205ff3".span())?
+    // The Classic and Core Solidity ClaimQuery fallback contracts.
+    let classic = hex_bytes("0x608060405260203610156010575f5ffd5b36601f190160828111156021575f5ffd5b608260206080378060805f35b45f5260205ff3".span())?
+    let core_query = hex_bytes("0x60a060405261012060405261012060405260405160a0810180821115603257634e487b7160e01b5f52604160045260245ffd5b60405260203610156042575b5f5ffd5b6020360360828111603e5780602083375f35919091b45f5260205ff3".span())?
+    var world = WorldState::empty()
+    if !world.set_balance(tx.sender, 1_000_000_000_000_000_000)
+        || !world.set_nonce(tx.sender, tx.nonce as u256)
+        || world.set_code(address: 0x123456, code: query.span()) != OK
+        || world.set_code(address: 0x123457, code: account.span()) != OK
+        || world.set_code(address: 0x123458, code: classic.span()) != OK
+        || world.set_code(address: 0x123459, code: core_query.span()) != OK
+        || world.set_code(address: tx.sender, code) != OK {
+        return Result::Err(format!("could not install the fixture account"))
+    }
+    var block = default_block_env()
+    block.chainid = tx.chain_id as u256
+    block.gaslimit = 100_000_000
+    var ticker = ()
+    var evm = Evm::new(world, Config::of(fork))
+    Result::Ok(evm.transact(TxRequest::frame(tx), block, mut ticker))
+}
+
+pub fn run(_ path: MemSpan) -> Result<MemBuffer, ()> uses (fs: Fs, out: mut Stdout) {
+    let fixture = named(path, fs.read(path))?
+    if sha256_word(fixture.span()) != FIXTURE_SHA256 {
+        return Result::Err(format!(path, ": SHA-256 differs from the pinned mixed-signatures fixture"))
+    }
+    let row = named(path, parse(fixture.span()))?
+    let raw = hex_bytes(row["rawTransaction"].text())?
+    let _ = check_case<Pq40>(row, raw.span())?
+    let Result::Ok(tx) = FrameTx::decode<Pq40>(raw.span()) else {
+        return Result::Err(format!("could not decode the mixed-signatures transaction"))
+    }
+    let wide = hex_bytes(row["wideSigHash"].text())?
+    for i in 0..2 {
+        let data = tx.frames[i].data.span()
+        let key_len = data[0] as usize
+        let message_len = data[1] as usize
+        var claim = MemBuffer::from_span(data.slice(offset: 0, len: 2 + key_len))
+        claim.extend_from(wide.span().slice(offset: 0, len: message_len))
+        let expected = hex_bytes(row["resolvedClaims"][i].text())?
+        if claim.span() != expected.span() {
+            return Result::Err(format!("resolved claim ", i, " differed"))
+        }
+    }
+
+    // solc 0.8.33 --strict-assembly --optimize --evm-version osaka --bin
+    // native/conformance/mixed_signatures_account.yul
+    let code = hex_bytes("0x61010160f51b5f52737e5f4552091a69125d5dfcb7b8c2659029395bdf6002526008b060225260425f6181a1b4156100cb576100396101ad565b636020311360e11b608052602061010060046080621234575afa156100cb576001610100511460203d1416156100cb5761050560f31b5f527f7738fcd7f59fb18e3bbc9fd651c118d08f24fa60061fe4e5792cf79cf3fd4b17600252671cbd890353d0c06160c11b6022526008b0602a526010b060325260525f6181a3b4156100cb576100c461023b565b60035f80aa005b5f80fd5b6101006020916080621234565afa156100cb576001610100511460203d1416156100cb57565b6101006020916080621234585afa156100cb576001610100511460203d1416156100cb57565b6101006020916080621234595afa156100cb576001610100511460203d1416156100cb57565b6101006020916080621234565afa156100cb57610100511560203d1416156100cb57565b6101006020916080621234585afa156100cb57610100511560203d1416156100cb57565b6101006020916080621234595afa156100cb57610100511560203d1416156100cb57565b6181a160805260425f60a05e6101c360626100cf565b6101cd60626100f5565b6101d7606261011b565b60c2516001811860c2526101eb6062610141565b6101f56062610165565b6101ff6062610189565b60c252740100000000000000000000000000000000000081a16080526102256062610141565b61022f6062610165565b6102396062610189565b565b6181a360805260525f60a05e61025160726100cf565b61025b60726100f5565b610265607261011b565b60d2516001811860d2526102796072610141565b6102836072610165565b61028d6072610189565b60d252740100000000000000000000000000000000000081a36080526102b36072610141565b6102bd6072610165565b610239607261018956".span())?
+    let sender = tx.sender
+    let frame_count = tx.frames.len()
+    let receipt = execute(tx, Fork::Pq40, code.span())?
+    if receipt.invalid != VALID || receipt.status != OK || receipt.payer != Option::Some(sender)
+        || receipt.frame_receipts.len() != frame_count {
+        return Result::Err(format!("mixed-signature transaction rejected: ", invalid_name(receipt.invalid),
+                                  ", status ", receipt.status))
+    }
+    for ref frame in receipt.frame_receipts {
+        if frame.status != FRAME_STATUS_SUCCESS {
+            return Result::Err(format!("mixed-signature frame did not succeed"))
+        }
+    }
+
+    let Result::Ok(legacy) = FrameTx::decode<Pr12930>(raw.span()) else {
+        return Result::Err(format!("could not decode the disabled-profile case"))
+    }
+    if execute(legacy, Fork::Pr12930, code.span())?.invalid != INVALID_CLAIM {
+        return Result::Err(format!("expected an invalid claim without PQ40"))
+    }
+    let Result::Ok(var tampered) = FrameTx::decode<Pq40>(raw.span()) else {
+        return Result::Err(format!("could not decode the tampered-signature case"))
+    }
+    let data = mut tampered.frames[1].data
+    let last = data.len() - 1
+    data[last] = data[last] ^ 1
+    if execute(tampered, Fork::Pq40, code.span())?.invalid != INVALID_CLAIM {
+        return Result::Err(format!("tampered leanSPHINCS signature did not fail as an invalid claim"))
+    }
+    println!(path, ": both claims authorized, disabled profile and tampered proof rejected")
+    Result::Ok(())
+}

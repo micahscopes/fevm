@@ -1,0 +1,204 @@
+// Execution-specs transaction tests copied into EthLib. The fixtures specify
+// the envelope and the fork, so decoded cases use a funded sender on chain 1.
+use core::{MemBuffer, MemSpan, MemVec, Option}
+use core::hash::Sha256
+use fevm::{Amsterdam, Config, Evm, Fork, Osaka, Rules, TxRequest, WorldState, default_block_env}
+use fevm::processor::intrinsic_gas
+use fevm::frame::validate_frame_tx
+use fevm::status::{
+    INVALID_BLOB_COUNT, INVALID_BLOB_VERSION, INVALID_FRAME, INVALID_FRAME_COUNT,
+    INVALID_GAS_LIMIT_CAP, INVALID_NONCE_KEYS,
+}
+use fevm::status::{INVALID_CHAIN_ID, INVALID_NO_AUTHORIZATIONS, INVALID_NONCE_LIMIT, VALID, invalid_name}
+use fevm_chain::{TxError, decode_transaction_at}
+use ingot::conformance::{fixture_files, hex_bytes, number}
+use ingot::named
+use json::{Value, parse}
+use std::env::Args
+use std::fs::Fs
+use std::io::Stdout
+
+const OSAKA_SHA256: u256 = 0x1581ef06f235fb5ce610e2a6e4d662775f1c6dcb85b8c5c7b1de4d51308755c1
+const AMSTERDAM_SHA256: u256 = 0x80e0ddfa3ae25a57a4f127f7208a7eaa13ded57ccbf7b44e3bd781540bb8fca6
+
+const HEGOTA_V010_SHA256: u256 = 0xe893c7e42317988b5ab6d2e88ca2df9714b21f358f03fee62aeb3bf4f721e66f
+
+fn matches_decode_error(_ expected: MemSpan, _ error: TxError) -> bool {
+    for name in expected.split(b'|') {
+        let matches = match error {
+            TxError::Malformed => {
+                name.starts_with("TransactionException.RLP_")
+                || name.starts_with("TransactionException.ADDRESS_")
+                || name == "TransactionException.NONCE_OVERFLOW"
+                || name == "TransactionException.TYPE_6_INVALID_FRAME_FORMAT"
+                || name == "TransactionException.GASPRICE_OVERFLOW"
+                || name == "TransactionException.PRIORITY_OVERFLOW"
+                || name == "TransactionException.VALUE_OVERFLOW"
+                || name == "TransactionException.TYPE_4_INVALID_AUTHORIZATION_FORMAT"
+                // All authority signature exceptions in these digest-pinned suites
+                // encode parity wider than u8 or r/s wider than u256.
+                || name == "TransactionException.TYPE_4_INVALID_AUTHORITY_SIGNATURE"
+            },
+            TxError::UnknownType => name == "TransactionException.TYPE_NOT_SUPPORTED",
+            TxError::InvalidSignature => name == "TransactionException.INVALID_SIGNATURE_VRS",
+            TxError::Allocation => false,
+        }
+        if matches { return true }
+    }
+    false
+}
+
+fn expects(_ expected: MemSpan, _ code: MemSpan) -> bool {
+    for name in expected.split(b'|') {
+        if name == code { return true }
+    }
+    false
+}
+
+fn admit(_ fork: Fork, _ request: TxRequest) -> Result<MemBuffer, i32> {
+    var world = WorldState::empty()
+    let sender = request.env.sender
+    if !world.set_balance(sender, !0) || !world.set_nonce(sender, request.env.nonce) {
+        return Result::Err(format!("could not fund fixture sender"))
+    }
+    var block = default_block_env()
+    block.chainid = 1
+    block.gaslimit = 100_000_000
+    var evm = Evm::new(world, Config::of(fork))
+    match evm.validate(request, block) {
+        Result::Ok(invalid) => Result::Ok(invalid),
+        Result::Err(status) => Result::Err(format!("fixture admission returned host status ", status)),
+    }
+}
+
+// Transaction tests check static validity. They do not supply a state or
+// require that the account can authorize the transaction during execution.
+fn check_frame<F: Rules>(_ request: TxRequest, _ hash: u256, _ outcome: Value) -> Result<MemBuffer, ()> {
+    let Option::Some(ref frame) = request.frame_tx() else {
+        return Result::Err(format!("frame transaction has no frame payload"))
+    }
+    match validate_frame_tx<F>(frame, chain_id: 1, Config::of(F::FORK)) {
+        Result::Ok(validation) => {
+            if outcome.has("exception") || hash != number(outcome["hash"])?
+                || request.env.sender != number(outcome["sender"])?
+                || validation.intrinsic.execution as u256 != number(outcome["intrinsicGas"])? {
+                return Result::Err(format!("accepted frame with hash ", hash, ", sender ", request.env.sender,
+                    ", intrinsic gas ", validation.intrinsic.execution, ", expected ", outcome))
+            }
+            Result::Ok(())
+        },
+        Result::Err(code) => {
+            if !outcome.has("exception") {
+                return Result::Err(format!("unexpected frame rejection ", invalid_name(code)))
+            }
+            let expected = outcome["exception"].text()
+            let matches = match code {
+                INVALID_FRAME | INVALID_FRAME_COUNT | INVALID_NONCE_KEYS => {
+                    expects(expected, "TransactionException.TYPE_6_INVALID_FRAME_FORMAT".span())
+                },
+                INVALID_NONCE_LIMIT => expects(expected, "TransactionException.NONCE_IS_MAX".span()),
+                INVALID_BLOB_COUNT => expects(expected, "TransactionException.TYPE_3_TX_BLOB_COUNT_EXCEEDED".span()),
+                INVALID_BLOB_VERSION => expects(expected, "TransactionException.TYPE_3_TX_INVALID_BLOB_VERSIONED_HASH".span()),
+                INVALID_GAS_LIMIT_CAP => expects(expected, "TransactionException.GAS_LIMIT_EXCEEDS_MAXIMUM".span()),
+                _ => false,
+            }
+            if !matches {
+                return Result::Err(format!("expected ", outcome, ", got ", invalid_name(code)))
+            }
+            Result::Ok(())
+        },
+    }
+}
+
+fn check<F: Rules>(_ raw: MemSpan, _ outcome: Value) -> Result<MemBuffer, ()> {
+    let has_exception = outcome.has("exception")
+    match decode_transaction_at(fork: F::FORK, raw) {
+        Result::Err(error) => {
+            if has_exception && matches_decode_error(outcome["exception"].text(), error) {
+                Result::Ok(())
+            } else {
+                Result::Err(format!("unexpected decode error for ", outcome))
+            }
+        }
+        Result::Ok((request, hash)) => {
+            if request.is_frame() { return check_frame<F>(request, hash, outcome) }
+            if !has_exception {
+                if hash != number(outcome["hash"])? || request.env.sender != number(outcome["sender"])?
+                    || (intrinsic_gas<F>(request).regular as u256) != number(outcome["intrinsicGas"])? {
+                    return Result::Err(format!("hash, sender or intrinsic gas differed from ", outcome))
+                }
+            }
+            let actual = admit(F::FORK, request)?
+            let matches = has_exception && match actual {
+                INVALID_CHAIN_ID => expects(outcome["exception"].text(), "TransactionException.INVALID_CHAINID".span()),
+                INVALID_NONCE_LIMIT => expects(outcome["exception"].text(), "TransactionException.NONCE_OVERFLOW".span()),
+                INVALID_NO_AUTHORIZATIONS => expects(outcome["exception"].text(), "TransactionException.TYPE_4_EMPTY_AUTHORIZATION_LIST".span()),
+                _ => false,
+            }
+            if (actual == VALID && !has_exception) || matches {
+                Result::Ok(())
+            } else {
+                Result::Err(format!("expected ", outcome, ", got ", invalid_name(actual)))
+            }
+        },
+    }
+}
+
+fn suite<F: Rules>(_ dir: MemSpan, _ network: MemSpan, _ sha256: u256) -> Result<MemBuffer, ()>
+uses (fs: Fs, out: mut Stdout)
+{
+    let files = fixture_files(dir, MemVec::new())?
+    var digest = Sha256::new()
+    var fixtures: MemVec<MemBuffer> = MemVec::new()
+    for ref file in files {
+        let source = format!(dir, "/", file)
+        let data = named(source, fs.read(source))?
+        digest.update(data.span(), offset: 0, len: data.len())
+        fixtures.push(data)
+    }
+    if digest.finish_word() != sha256 {
+        return Result::Err(format!(dir, ": SHA-256 differs from the pinned EthLib transaction corpus"))
+    }
+    var passed: usize = 0
+    var failed: usize = 0
+    for i in 0..fixtures.len() {
+        let doc = named(files[i], parse(fixtures[i].span()))?
+        for ref entry in doc.members() {
+            let fixture = ref entry.value
+            let Option::Some(ref outcome) = fixture["result"].get(network) else {
+                return Result::Err(format!(entry.key, ": missing outcome for ", network))
+            }
+            let raw = named(entry.key, hex_bytes(fixture["txbytes"].text()))?
+            match check<F>(raw.span(), outcome) {
+                Result::Ok(()) => { passed += 1 },
+                Result::Err(problem) => {
+                    println!(entry.key, ": ", problem)
+                    failed += 1
+                },
+            }
+        }
+    }
+    println!(network, ": ", passed, " passed, ", failed, " failed")
+    if failed != 0 {
+        Result::Err(format!(network, ": transaction conformance failed"))
+    } else {
+        Result::Ok(())
+    }
+}
+
+pub fn run() -> Result<MemBuffer, ()> uses (args: Args, fs: Fs, out: mut Stdout) {
+    if args.count() == 4 && args.get(2) == "--hegota-v0.1.0" {
+        let dir = format!(args.get(3), "/for_bogota")
+        return suite<fevm::HegotaV010>(dir.span(), "Bogota".span(), HEGOTA_V010_SHA256)
+    }
+    if args.count() != 3 {
+        return Result::Err(format!("usage: fevm_tools transaction-vectors <EthLib transactions directory>"))
+    }
+    let dir = args.get(2)
+    let osaka = format!(dir, "/for_osaka")
+    let amsterdam = format!(dir, "/for_amsterdam")
+    let first = suite<Osaka>(osaka.span(), "Osaka".span(), OSAKA_SHA256)
+    let second = suite<Amsterdam>(amsterdam.span(), "Amsterdam".span(), AMSTERDAM_SHA256)
+    first?
+    second
+}

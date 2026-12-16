@@ -338,3 +338,147 @@ Without the derived nodes it lacks that leaf as the changes go into the
 trie. Block `0x192f56b` cannot be validated from its directory: its proofs,
 fetched before fevm-replay proved the system contracts, hold none of them,
 so its first system call lacks the beacon roots contract's account.
+
+## Frame transaction vectors
+
+Run `fevm_tools frame-vectors` from the repository root with the directory
+containing the pinned fixtures. Use the `fevm_tools` executable built above.
+
+```sh
+vectors=native/out/frame-vectors
+ethlib=/path/to/ethereum/EthLib
+mkdir -p "$vectors"
+for eip in 8141 8250; do
+  file="eip${eip}_transaction_hash_vectors.json"
+  git -C "$ethlib" show "2878c40c086258d22e72ec65bfec0d5f6913eb09:bindings/python/tests/eth/frame_hashes/$file" \
+    > "$vectors/$file"
+done
+curl --fail --silent --show-error --location \
+  https://raw.githubusercontent.com/ethereum/EIPs/f052d78b3e4ac2a1c7dda044500b3e1630585219/assets/eip-8141/transaction-hash-vectors.json \
+  -o "$vectors/pr12930_transaction_hash_vectors.json"
+git -C "$ethlib" archive 2878c40c086258d22e72ec65bfec0d5f6913eb09 \
+  tests/cryptography/leansphincs/verify | tar -x -C "$vectors"
+curl --fail --silent --show-error --location \
+  https://raw.githubusercontent.com/ethereum/EIPs/3930777c446a076a55a6c792e18e6db9c5dfd8a6/assets/eip-8141/transaction-hash-vectors.json \
+  -o "$vectors/pr12931-eip8141.json"
+curl --fail --silent --show-error --location \
+  https://raw.githubusercontent.com/ethereum/EIPs/3930777c446a076a55a6c792e18e6db9c5dfd8a6/assets/eip-8250/transaction-hash-vectors.json \
+  -o "$vectors/pr12931-eip8250.json"
+curl --fail --silent --show-error --location \
+  https://raw.githubusercontent.com/ethereum/EIPs/03f379c364f705432c408e9352f80084d3802e33/assets/eip-8141/transaction-hash-vectors.json \
+  -o "$vectors/pr12845-eip8141.json"
+curl --fail --silent --show-error --location \
+  https://raw.githubusercontent.com/ethereum/EIPs/03f379c364f705432c408e9352f80084d3802e33/assets/eip-8250/transaction-hash-vectors.json \
+  -o "$vectors/pr12845-eip8250.json"
+curl --fail --silent --show-error --location \
+  https://raw.githubusercontent.com/ethereum/EIPs/ee55b43689c992616afdf5c4f83bf369ebd63d88/assets/eip-8141/mixed-signatures.json \
+  -o "$vectors/mixed-signatures.json"
+native/out/tools/fevm_tools frame-vectors "$vectors" "$vectors/tests/cryptography/leansphincs/verify"
+```
+
+The runner verifies each file's SHA-256, then compares transaction encoding,
+signing hashes, proof digests, witness hashes, and transaction hashes using
+the production codec. It uses Hegota devnet 0 for the five EIP-8141 vectors,
+Bogota provisional rules for the seven EIP-8250 vectors, and the PR #12930
+profile for the eight variable-claim revision vectors. The PQ40 profile
+checks eleven wide signing hashes under PRs #12931 and #12932 and seven
+additional cases with EIP-8250 enabled. The separate
+PR #12845 profile checks five SSZ vectors, including the proof roots and
+transaction root. With EIP-8250 it checks seven more SSZ vectors, including
+the nonce key roots and six rejections under the base SSZ rules. The runner checks that Hegota devnet 0 rejects the six keyed nonce cases and uses a distinct signing
+hash wherever the variable-claim revision commits to a proof frame.
+
+The same command runs the 22 EthLib leanSPHINCS verification fixtures against
+the 36-byte verifier used by the PR #12930 profile. It checks the digest of
+the corpus in path order and reports valid signatures, invalid signatures
+with well-formed inputs, and malformed inputs separately.
+
+The mixed-signatures case checks both signing hashes and the expected claim
+bytes, then runs the signed transaction with the compiled
+[`mixed_signatures_account.yul`](mixed_signatures_account.yul) account.
+Its VERIFY frame requires both claims before approval. For each claim it
+also sends the verifier word and resolved claim to a Sonatina contract at
+`0x123456`, a [Classic Solidity contract](claims/classic/ClaimQuery.sol)
+at `0x123458` and a [Core Solidity contract](claims/core/ClaimQuery.sol)
+at `0x123459`. Each contract must return one for a match and zero
+after changing the last message byte or setting bit 160 of the verifier.
+The sender also calls an Fe contract at `0x123457`. Its `run()` entry point
+constructs the secp256k1 claim from the fixture key and the signing hash
+returned by `TXPARAM(8)`. It must return one.
+The command checks that the transaction is rejected with PQ40 disabled
+and when a signature byte is changed.
+
+The five runtime byte strings in `native/tools/src/mixed_signatures.fe`
+come from the commands below. Run them from the FEVM root with
+`$fe` and `$sonatina` pointing to the respective frame proposal checkouts.
+Set `$classic` to the experimental Classic Solidity compiler and `$core` to
+the Core Solidity checkout. The wrapper uses Solidity 0.8.33. The Fe contract requires a compiler with
+the variable-claim extension. The pinned FEVM build compiler is only used
+to build the runner.
+
+```sh
+solc --strict-assembly --optimize --evm-version osaka --bin \
+  native/conformance/mixed_signatures_account.yul
+"$fe/target/debug/fe" build --evm-version bogota+12930+12931+12932 \
+  --emit runtime-bytecode,metadata --out-dir native/out/fe-query \
+  "$fe/crates/fe/tests/fixtures/cli_output/frame_tx/mixed_claim.fe"
+"$sonatina/target/debug/sonatina" build -O 2 --emit-geas \
+  "$sonatina/crates/codegen/tests/fixtures/variable_claim_query.sntn"
+"$classic" --experimental --evm-version bogota+12930+12931+12932 \
+  --optimize --no-cbor-metadata --bin-runtime native/conformance/claims/classic/ClaimQuery.sol
+"$core/target/debug/solcore" --std-root "$core/std" --evm-version bogota+12930+12931+12932 \
+  --emit-sonatina=native/out/core-query.sntn native/conformance/claims/core/ClaimQuery.sol
+"$sonatina/target/debug/sonatina" build -O 2 native/out/core-query.sntn
+```
+
+The Core Solidity build emits creation code. In the recorded 150-byte build
+the constructor copies 95 bytes starting at byte 55 and returns them.
+Use the returned runtime for the fixture. Recheck the constructor when
+changing compiler revisions.
+
+## Raw transaction vectors
+
+The EthLib copy of the execution-specs transaction tests contains vectors
+for earlier forks as well as Osaka and Amsterdam. The native runner checks
+the 94 cases for each supported fork. For an accepted envelope it compares
+the sender, transaction hash and intrinsic gas, then checks admission on
+chain 1 with a funded sender. Rejections use the decoder's error categories
+and the execution engine's admission status. In these pinned suites the
+invalid EIP-7702 authority signatures have an oversized parity, r or s.
+FEVM rejects those fields as malformed when decoding the envelope. These
+cases do not test recovery of a signature whose fields fit their types.
+
+```sh
+git -C "$ethlib" archive 2878c40c086258d22e72ec65bfec0d5f6913eb09 \
+  tests/execution/transactions | tar -x -C "$vectors"
+native/out/tools/fevm_tools transaction-vectors "$vectors/tests/execution/transactions"
+```
+
+## Hegotá v0.1.0 fixtures
+
+The release uses a different protocol verifier from the frozen devnet-0
+target. Select the release explicitly for both transaction and execution
+tests. The following commands use the tools built above and a fresh
+directory for each run.
+
+```sh
+gh release download tests-hegota-devnet@v0.1.0 -R ethereum/execution-specs \
+  -p fixtures_hegota-devnet.tar.gz
+echo '481361a8c4e6accde005a3bf47bd14576a31c9dc331aa5d7bc9533c41a6e1f39  fixtures_hegota-devnet.tar.gz' | sha256sum -c -
+mkdir -p native/out/hegota
+tar -xzf fixtures_hegota-devnet.tar.gz -C native/out/hegota --wildcards \
+  'fixtures/.meta/index.json' 'fixtures/*_tests/for_*bogota*/*'
+tests=native/out/hegota/fixtures
+tools=native/out/tools/fevm_tools
+"$tools" transaction-vectors --hegota-v0.1.0 "$tests/transaction_tests"
+for suite in state_tests blockchain_tests; do
+  "$tools" conformance --hegota-v0.1.0 --fe native/out/toolchain/bin/fe \
+    --fixtures "$tests/$suite" --out "native/out/hegota-$suite"
+done
+```
+
+For a frame state test the driver decodes the complete typed transaction
+from `txbytes`. The runner compares the encoded receipt with the fixture's
+`rlp`, including the payer, each frame's status and both gas charges.
+Ordinary receipts use a single status. The transaction-only suite checks
+decoding and static validity separately from execution.

@@ -1,3 +1,6 @@
+use fevm_chain::{decode_transaction_at, encode_receipt}
+use fevm_rlp::Encoder
+use fevm::processor::TX_FRAME
 use core::{MemBuffer, Option}
 use std::env::Args
 use std::io::{Display, Stdin, Stdout, read_to_end}
@@ -199,7 +202,9 @@ pub fn read_state_test(_ reader: mut Reader) -> Result<i32, (BlockEnv, Config, W
 uses (out: mut Stdout)
 {
     reader.position = 0
-    core::assert(reader.word(bytes: 1) == 5)
+    // Version 12 ends in the complete typed transaction from the state fixture.
+    let version = reader.word(bytes: 1)
+    core::assert(version == 5 || version == 12)
     let Option::Some(fork) = read_fork(mut reader) else { return Result::Err(2) }
     let block = BlockEnv {
         coinbase: reader.word(bytes: 20),
@@ -222,6 +227,12 @@ uses (out: mut Stdout)
     }
     if !read_accounts(mut reader, mut world) {
         return Result::Err(host_error("pre-state allocation failed"))
+    }
+    if version == 12 {
+        let raw = reader.data.slice(offset: reader.position, len: reader.data.len() - reader.position)
+        let Result::Ok((request, _)) = decode_transaction_at(fork: fork, raw) else { return Result::Err(2) }
+        reader.position = reader.data.len()
+        return Result::Ok((block, config, world, request))
     }
     let kind: u8 = reader.word(bytes: 1).downcast_unchecked()
     let signed_chain = reader.word(bytes: 1) == 1
@@ -291,6 +302,14 @@ pub fn write_receipt(_ receipt: Receipt) uses (text: mut MemBuffer) {
     (receipt.invalid == VALID && !is_evm_outcome(receipt.status)).fmt(mut text)
     ",\"gas_used\":".fmt(mut text)
     receipt.gas_used.fmt(mut text)
+    if receipt.payer.is_some() {
+        var encoder = Encoder::new()
+        encode_receipt(mut encoder, receipt, kind: TX_FRAME)
+        let encoded = encoder.finish().unwrap()
+        ",\"frame_rlp\":\"".fmt(mut text)
+        write_hex_bytes(encoded.span())
+        "\"".fmt(mut text)
+    }
     ",\"logs_hash\":\"".fmt(mut text)
     write_hex_word(logs_hash(receipt.logs))
     "\"".fmt(mut text)
@@ -371,8 +390,7 @@ fn fork_of(_ byte: u8) -> Option<Fork> {
     read_fork(mut reader)
 }
 
-// 0 is Osaka, 1 Amsterdam, 2 `HegotaDevnet0`, 3 `BogotaEip8298` and 4 `BogotaProvisional`; no other byte
-// is a fork.
+// Conformance cases use Fork::from_wire_byte.
 #[test]
 fn the_fork_byte_selects_the_fork() {
     core::assert(match fork_of(0) {
