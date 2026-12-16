@@ -1,7 +1,7 @@
 use core::{MemVec, Result}
 use ingot::access::AccessRecorder
 use ingot::changes::BlockChanges
-use ingot::fork::{Amsterdam, BogotaEip8298, BogotaProvisional, Pr12930, Fork, HegotaDevnet0, Osaka}
+use ingot::fork::{Amsterdam, BogotaEip8298, BogotaProvisional, Pr12907, Pr12907And12930, Pr12930, Fork, HegotaDevnet0, Osaka}
 use ingot::frame::ProofVerifiers
 use ingot::processor::{Capacity, Receipt, TxRequest, Withdrawal, apply, bump_zero_nonce_accounts, checked, system_call, withdraw}
 use ingot::source::StateSource
@@ -78,6 +78,8 @@ impl<S: StateSource> Evm<S> {
             Fork::BogotaEip8298 => checked<BogotaEip8298>(mut self.tx, request, block, self.config, available),
             Fork::BogotaProvisional => checked<BogotaProvisional>(mut self.tx, request, block, self.config, available),
             Fork::Pr12930 => checked<Pr12930>(mut self.tx, request, block, self.config, available),
+            Fork::Pr12907 => checked<Pr12907>(mut self.tx, request, block, self.config, available),
+            Fork::Pr12907And12930 => checked<Pr12907And12930>(mut self.tx, request, block, self.config, available),
         }
         if checked.status != OK { Result::Err(checked.status) } else { Result::Ok(checked.invalid) }
     }
@@ -112,6 +114,8 @@ impl<S: StateSource> Evm<S> {
             Fork::BogotaEip8298 => apply<BogotaEip8298>(mut self.tx, request, block, self.config, available, mut tracer, commit),
             Fork::BogotaProvisional => apply<BogotaProvisional>(mut self.tx, request, block, self.config, available, mut tracer, commit),
             Fork::Pr12930 => apply<Pr12930>(mut self.tx, request, block, self.config, available, mut tracer, commit),
+            Fork::Pr12907 => apply<Pr12907>(mut self.tx, request, block, self.config, available, mut tracer, commit),
+            Fork::Pr12907And12930 => apply<Pr12907And12930>(mut self.tx, request, block, self.config, available, mut tracer, commit),
         }
         self.tx.access().set_recording(recording)
         receipt
@@ -142,6 +146,8 @@ impl<S: StateSource> Evm<S> {
             Fork::BogotaEip8298 => system_call<BogotaEip8298>(mut self.tx, target, data, block, self.config),
             Fork::BogotaProvisional => system_call<BogotaProvisional>(mut self.tx, target, data, block, self.config),
             Fork::Pr12930 => system_call<Pr12930>(mut self.tx, target, data, block, self.config),
+            Fork::Pr12907 => system_call<Pr12907>(mut self.tx, target, data, block, self.config),
+            Fork::Pr12907And12930 => system_call<Pr12907And12930>(mut self.tx, target, data, block, self.config),
         }
     }
 
@@ -153,6 +159,8 @@ impl<S: StateSource> Evm<S> {
             Fork::BogotaEip8298 => withdraw<BogotaEip8298>(mut self.tx, withdrawals, self.config),
             Fork::BogotaProvisional => withdraw<BogotaProvisional>(mut self.tx, withdrawals, self.config),
             Fork::Pr12930 => withdraw<Pr12930>(mut self.tx, withdrawals, self.config),
+            Fork::Pr12907 => withdraw<Pr12907>(mut self.tx, withdrawals, self.config),
+            Fork::Pr12907And12930 => withdraw<Pr12907And12930>(mut self.tx, withdrawals, self.config),
         }
     }
 
@@ -164,6 +172,8 @@ impl<S: StateSource> Evm<S> {
             Fork::BogotaEip8298 => bump_zero_nonce_accounts<BogotaEip8298>(mut self.tx, accounts, self.config),
             Fork::BogotaProvisional => bump_zero_nonce_accounts<BogotaProvisional>(mut self.tx, accounts, self.config),
             Fork::Pr12930 => bump_zero_nonce_accounts<Pr12930>(mut self.tx, accounts, self.config),
+            Fork::Pr12907 => bump_zero_nonce_accounts<Pr12907>(mut self.tx, accounts, self.config),
+            Fork::Pr12907And12930 => bump_zero_nonce_accounts<Pr12907And12930>(mut self.tx, accounts, self.config),
         }
     }
 }

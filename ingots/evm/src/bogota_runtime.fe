@@ -17,7 +17,7 @@ use keccak::Keccak256
 use ingot::address::create_address
 use ingot::block::Block
 use ingot::evm::Evm
-use ingot::fork::{BogotaEip8298, Fork, HegotaDevnet0, Pr12930, Rules}
+use ingot::fork::{BogotaEip8298, Fork, HegotaDevnet0, Pr12907, Pr12930, Rules}
 use ingot::frame::{
     FRAME_MODE_DEFAULT,
     FRAME_MODE_PROOF,
@@ -1110,4 +1110,16 @@ fn pr12930_variable_claim_runtime() {
     let short = run_under<Pr12930, 7>([0x60, 65, 0x5f, 0x61, 0x81, 0xa1, 0xb4], call, mut tx, pool: 0)
     core::assert(short.status == OK && short.stack[0] == 0 && short.gas_remaining == 10_000 - 11)
     tx.finish(commit: false, gas_spent: 0)
+}
+
+#[test]
+fn pr12907_approval_scope_requires_verify() {
+    var ctx = sample_frame_context(current_index: 3)
+    ctx.tx.frames[3].flags = 1
+    let config = Config::of(Fork::Pr12907)
+    core::assert(ingot::frame::validate_frame_tx<HegotaDevnet0>(ctx.tx, chain_id: 1, config).is_ok())
+    core::assert(ingot::frame::validate_frame_tx<Pr12907>(ctx.tx, chain_id: 1, config).is_err())
+    ctx.tx.frames[3].mode = FRAME_MODE_VERIFY
+    ctx.tx.frames[3].value = 0
+    core::assert(ingot::frame::validate_frame_tx<Pr12907>(ctx.tx, chain_id: 1, config).is_ok())
 }

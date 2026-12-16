@@ -1292,6 +1292,9 @@ pub fn validate_frame_tx<F: Rules>(_ tx: FrameTx, chain_id: u256, _ config: Conf
         state_limits += f_state
         if frame.mode >= max_mode || frame.flags >= MAX_FRAME_FLAGS { return Result::Err(INVALID_FRAME) }
         if frame.value != 0 && frame.mode != FRAME_MODE_SENDER { return Result::Err(INVALID_FRAME) }
+        if F::VERIFY_ONLY_APPROVAL && frame.mode != FRAME_MODE_VERIFY && frame.has_approval_scope() {
+            return Result::Err(INVALID_FRAME)
+        }
         if frame.mode == FRAME_MODE_PROOF {
             if i > 0 && tx.frames[i - 1].mode != FRAME_MODE_PROOF { return Result::Err(INVALID_FRAME) }
             if frame.flags != 0 || frame.state_limit != 0 { return Result::Err(INVALID_FRAME) }

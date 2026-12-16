@@ -2,7 +2,7 @@ use core::{MemBuffer, MemSpan, Option}
 use ingot::fork::{
     Eip4758At3dd83967, Eip7851At3e077bf4, Eip7906At25ac2920, Eip8141At4ac9c0fd,
     Eip8151At78597b80, Eip8250At247fb3ff, Eip8253At0cc66cb8, Eip8272At5e32ce9a,
-    Eip8298At43032fdb, Eip8483At05c188b0, Fork, Pr12930AtF052d78b, Proposal,
+    Eip8298At43032fdb, Eip8483At05c188b0, Fork, Pr12907At81110233, Pr12930AtF052d78b, Proposal,
 }
 use std::io::Display
 use std::text
@@ -14,14 +14,17 @@ const fn proposal<P: Proposal>() -> ProposalInfo {
 }
 
 // The known revisions, in EIP number order for printing sets.
-const PROPOSALS: [ProposalInfo; 11] = [
+const PROPOSALS: [ProposalInfo; 12] = [
     proposal<Eip4758At3dd83967>(), proposal<Eip7851At3e077bf4>(), proposal<Eip7906At25ac2920>(),
     proposal<Eip8141At4ac9c0fd>(), proposal<Eip8151At78597b80>(), proposal<Eip8250At247fb3ff>(),
     proposal<Eip8253At0cc66cb8>(), proposal<Eip8272At5e32ce9a>(), proposal<Eip8298At43032fdb>(),
-    proposal<Eip8483At05c188b0>(), proposal<Pr12930AtF052d78b>(),
+    proposal<Eip8483At05c188b0>(), proposal<Pr12907At81110233>(), proposal<Pr12930AtF052d78b>(),
 ]
 
-const BUILT_PINS: [Fork; 4] = [Fork::HegotaDevnet0, Fork::BogotaEip8298, Fork::BogotaProvisional, Fork::Pr12930]
+const BUILT_PINS: [Fork; 6] = [
+    Fork::HegotaDevnet0, Fork::BogotaEip8298, Fork::BogotaProvisional,
+    Fork::Pr12930, Fork::Pr12907, Fork::Pr12907And12930,
+]
 
 fn mask(_ fork: Fork) -> u256 {
     let ids = fork.eip_ids()
@@ -153,7 +156,7 @@ pub fn parse(_ name: MemSpan) -> Result<MemBuffer, Fork> {
 
     let frame_index = proposal_index(8141).unwrap()
     if set & (1 << (frame_index as u256)) == 0 {
-        for number in [7906 as u256, 12930] {
+        for number in [7906 as u256, 12907, 12930] {
             let index = proposal_index(number).unwrap()
             if set & (1 << (index as u256)) != 0 {
                 return Result::Err(format!(number, " requires EIP-8141"))

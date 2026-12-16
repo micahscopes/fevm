@@ -22,6 +22,8 @@ pub enum Fork {
     BogotaProvisional,
     // EIPs PR #12930 over the Hegota devnet execution rules.
     Pr12930,
+    Pr12907,
+    Pr12907And12930,
 }
 
 impl Copy for Fork {}
@@ -33,6 +35,8 @@ const FORK_HEGOTA_DEVNET_0: u8 = 2
 const FORK_BOGOTA_EIP8298: u8 = 3
 const FORK_BOGOTA_PROVISIONAL: u8 = 4
 const FORK_PR_12930: u8 = 16
+const FORK_PR_12907: u8 = 17
+const FORK_PR_12907_AND_12930: u8 = 18
 
 impl Fork {
     /// The selector stored in session requests and native test cases.
@@ -44,6 +48,8 @@ impl Fork {
             Fork::BogotaEip8298 => FORK_BOGOTA_EIP8298,
             Fork::BogotaProvisional => FORK_BOGOTA_PROVISIONAL,
             Fork::Pr12930 => FORK_PR_12930,
+            Fork::Pr12907 => FORK_PR_12907,
+            Fork::Pr12907And12930 => FORK_PR_12907_AND_12930,
         }
     }
 
@@ -56,6 +62,8 @@ impl Fork {
             FORK_BOGOTA_EIP8298 => Option::Some(Fork::BogotaEip8298),
             FORK_BOGOTA_PROVISIONAL => Option::Some(Fork::BogotaProvisional),
             FORK_PR_12930 => Option::Some(Fork::Pr12930),
+            FORK_PR_12907 => Option::Some(Fork::Pr12907),
+            FORK_PR_12907_AND_12930 => Option::Some(Fork::Pr12907And12930),
             _ => Option::None,
         }
     }
@@ -68,6 +76,8 @@ impl Fork {
             Fork::BogotaEip8298 => BogotaEip8298::EIP_IDS,
             Fork::BogotaProvisional => BogotaProvisional::EIP_IDS,
             Fork::Pr12930 => Pr12930::EIP_IDS,
+            Fork::Pr12907 => Pr12907::EIP_IDS,
+            Fork::Pr12907And12930 => Pr12907And12930::EIP_IDS,
         }
     }
 
@@ -81,6 +91,8 @@ impl Fork {
             Fork::BogotaEip8298 => 2,
             Fork::BogotaProvisional => 2,
             Fork::Pr12930 => 2,
+            Fork::Pr12907 => 2,
+            Fork::Pr12907And12930 => 2,
         }
     }
 
@@ -96,6 +108,8 @@ impl Fork {
             Fork::BogotaEip8298 => proposal_settings<BogotaEip8298>(),
             Fork::BogotaProvisional => proposal_settings<BogotaProvisional>(),
             Fork::Pr12930 => proposal_settings<Pr12930>(),
+            Fork::Pr12907 => proposal_settings<Pr12907>(),
+            Fork::Pr12907And12930 => proposal_settings<Pr12907And12930>(),
         }
     }
 
@@ -187,10 +201,11 @@ pub trait Rules {
     const FRAME_TX: bool = false
     // EIPs PR #12930: length-prefixed proof claims and memory-form HASCLAIM.
     const VARIABLE_CLAIMS: bool = false
+    const VERIFY_ONLY_APPROVAL: bool = false
     const MODERN_FRAME_VERIFIERS: bool = false
     const FRAME_DEPENDENCIES: u8 =
         1 / (if (!Self::VARIABLE_CLAIMS || Self::MODERN_FRAME_VERIFIERS)
-            && (!Self::TX_ASSERTIONS || Self::FRAME_TX) { 1 } else { 0 })
+            && (!(Self::TX_ASSERTIONS || Self::VERIFY_ONLY_APPROVAL) || Self::FRAME_TX) { 1 } else { 0 })
     // EIP-8141: the length in bytes of a leanSPHINCS signature, which the verifier at 0x81a3
     // checks. The parameters of the scheme are not final.
     const LEANSPHINCS_SIGNATURE_LENGTH: usize = 0
@@ -241,6 +256,7 @@ pub trait Proposal {
     const EIP: u16
     const FRAME_TX: bool = false
     const VARIABLE_CLAIMS: bool = false
+    const VERIFY_ONLY_APPROVAL: bool = false
     const MODERN_FRAME_VERIFIERS: bool = false
     const LEANSPHINCS_SIGNATURE_LENGTH: usize = 0
     const LEANSPHINCS_VERIFICATION_GAS: u64 = 0
@@ -325,6 +341,7 @@ impl<P: Proposal, R: Rules> Rules for With<P, R> {
 
     const FRAME_TX: bool = P::FRAME_TX || R::FRAME_TX
     const VARIABLE_CLAIMS: bool = P::VARIABLE_CLAIMS || R::VARIABLE_CLAIMS
+    const VERIFY_ONLY_APPROVAL: bool = P::VERIFY_ONLY_APPROVAL || R::VERIFY_ONLY_APPROVAL
     const MODERN_FRAME_VERIFIERS: bool = P::MODERN_FRAME_VERIFIERS || R::MODERN_FRAME_VERIFIERS
     // The merged value is zero or equal to one of the inputs, so it fits their type.
     const LEANSPHINCS_SIGNATURE_LENGTH: usize =
@@ -490,20 +507,34 @@ impl Proposal for Pr12930AtF052d78b {
     const VARIABLE_CLAIMS: bool = true
 }
 
-/// The execution scope of hegota-devnet-0, in devnet table order.
-pub type HegotaDevnet0 =
+/// EIPs PR #12907 at 81110233, approval scope flags are valid only in VERIFY.
+pub struct Pr12907At81110233 {}
+impl Proposal for Pr12907At81110233 {
+    const EIP: u16 = 12907
+    const VERIFY_ONLY_APPROVAL: bool = true
+}
+
+type HegotaBase<const NAME: Fork> =
     With<Eip8141At4ac9c0fd,
     With<Eip7851At3e077bf4,
     With<Eip8151At78597b80,
-    With<Eip8483At05c188b0, AmsterdamAt<{Fork::HegotaDevnet0}>>>>>
+    With<Eip8483At05c188b0, AmsterdamAt<NAME>>>>>
 
-/// An explicitly selected variable-claim revision of the Hegota rules.
-pub type Pr12930 =
+/// The execution scope of hegota-devnet-0, in devnet table order.
+pub type HegotaDevnet0 = HegotaBase<{Fork::HegotaDevnet0}>
+
+type VariableClaimBase<const NAME: Fork> =
     With<Pr12930AtF052d78b,
     With<Eip8141At2a8d5a46,
     With<Eip7851At3e077bf4,
     With<Eip8151At78597b80,
-    With<Eip8483At05c188b0, AmsterdamAt<{Fork::Pr12930}>>>>>>
+    With<Eip8483At05c188b0, AmsterdamAt<NAME>>>>>>
+
+/// An explicitly selected variable-claim revision of the Hegota rules.
+pub type Pr12930 = VariableClaimBase<{Fork::Pr12930}>
+
+pub type Pr12907 = With<Pr12907At81110233, HegotaBase<{Fork::Pr12907}>>
+pub type Pr12907And12930 = With<Pr12907At81110233, VariableClaimBase<{Fork::Pr12907And12930}>>
 
 /// The draft execution scope using EIP-8298 in place of EIP-7851.
 pub type BogotaEip8298 =
