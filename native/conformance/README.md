@@ -356,7 +356,8 @@ curl --fail --silent --show-error --location \
   https://raw.githubusercontent.com/ethereum/EIPs/f052d78b3e4ac2a1c7dda044500b3e1630585219/assets/eip-8141/transaction-hash-vectors.json \
   -o "$vectors/pr12930_transaction_hash_vectors.json"
 git -C "$ethlib" archive 2878c40c086258d22e72ec65bfec0d5f6913eb09 \
-  tests/cryptography/leansphincs/verify | tar -x -C "$vectors"
+  tests/cryptography/leansphincs/verify \
+  tests/cryptography/leansphincs/sign/sign_frame_signature_hash/data.yaml | tar -x -C "$vectors"
 curl --fail --silent --show-error --location \
   https://raw.githubusercontent.com/ethereum/EIPs/3930777c446a076a55a6c792e18e6db9c5dfd8a6/assets/eip-8141/transaction-hash-vectors.json \
   -o "$vectors/pr12931-eip8141.json"
@@ -394,6 +395,8 @@ The same command runs the 22 EthLib leanSPHINCS verification fixtures against
 the 36-byte verifier used by the PR #12930 profile. It checks the digest of
 the corpus in path order and reports valid signatures, invalid signatures
 with well-formed inputs, and malformed inputs separately.
+It also verifies the signature and public key from the pinned signing
+fixture against its input message. This checks verification only.
 The optional final argument supplies the generated Solidity tests for the
 40-byte verifier. The runner checks the source digest and extracts the
 10 valid and 27 invalid signatures for native verification. This covers

@@ -8,6 +8,7 @@ use std::fs::Fs
 use std::io::Stdout
 
 const VERIFY_SHA256: u256 = 0x18e639bd2a67873ab58cf820c9b2d2446b8e069ebe55cd6f7d3e5d0d6107ea8a
+const SIGN_SHA256: u256 = 0x887b3e39cc71d6af3f511fe933a2279853cd70ee3fcbac89e3862ad58a6b9641
 
 // This fixture format has three quoted, single-line hex fields and one output.
 fn bytes(_ line: MemSpan, _ prefix: MemSpan) -> Result<MemBuffer, MemBuffer> {
@@ -83,6 +84,25 @@ pub fn run(_ dir: MemSpan) -> Result<MemBuffer, ()> uses (fs: Fs, out: mut Stdou
         count[outcome] += 1
     }
     println!(dir, ": ", count[0], " verified, ", count[1], " invalid signatures, ", count[2], " malformed inputs")
+    // The signing fixture supplies a different message from the verification corpus.
+    let file = format!(dir, "/../sign/sign_frame_signature_hash/data.yaml")
+    let signed = named(file, fs.read(file))?
+    var hash = Sha256::new()
+    hash.update(signed.span(), offset: 0, len: signed.len())
+    if hash.finish_word() != SIGN_SHA256 {
+        return Result::Err(format!(file, ": SHA-256 differs from the pinned EthLib signing fixture"))
+    }
+    var lines: MemVec<MemBuffer> = MemVec::new()
+    for ref line in signed.span().lines() {
+        lines.push(MemBuffer::from_span(line))
+    }
+    let message = bytes(lines[2].span(), "  message: '".span())?
+    let key = bytes(lines[4].span(), "  public_key: '".span())?
+    let signature = bytes(lines[5].span(), "  signature: '".span())?
+    if !leansphincs_compact::verify(public_key: key.span(), message: message.span(), signature: signature.span()) {
+        return Result::Err(format!(file, ": published signature rejected"))
+    }
+    println!(file, ": published signature verified")
     Result::Ok(())
 }
 
