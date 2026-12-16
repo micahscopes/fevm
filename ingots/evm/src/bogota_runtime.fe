@@ -17,7 +17,7 @@ use keccak::Keccak256
 use ingot::address::create_address
 use ingot::block::Block
 use ingot::evm::Evm
-use ingot::fork::{Eip7906At25ac2920, Pr12845, Pr12907At81110233, With}
+use ingot::fork::{Amsterdam, Eip8151AtAa898f9d, Eip7906At25ac2920, Pr12845, Pr12907At81110233, With}
 use ingot::fork::{BogotaEip8298, Fork, HegotaDevnet0, Pq40, Pr12907, Pr12930, Rules}
 use ingot::frame::{
     FRAME_MODE_DEFAULT,
@@ -1174,4 +1174,41 @@ fn frame_activation_pq40_overlapping_txparam_words_and_literal_messages() {
     claim.write_word(offset: 34, value: first)
     claim.write_word(offset: 42, value: ctx.tx_param<Pq40>(pool: 0, param: 16).unwrap())
     core::assert(ctx.has_variable_claim<Pq40>(verifier: SECP256K1_VERIFIER, claim: claim.span()))
+}
+
+type RevisedRecovery = With<Eip8151AtAa898f9d, Amsterdam>
+
+#[test]
+fn bogota_eip8151_revised_recovery_gas() {
+    var tx = Transaction::new(WorldState::empty(), sender: 0x1000, destination: 0xaa, coinbase: 0,
+                              config: Config::hegota_devnet_0(), buffers: Buffers::new())
+    var input = MemBuffer::empty()
+    let malformed = run_precompile<RevisedRecovery>(
+        address: 1, input: InputData::copy_from(input.span(), offset: 0, len: 0), gas: 2800, mut tx,
+    )
+    core::assert(malformed.status == OK && malformed.gas_remaining == 0 && malformed.output.len() == 0)
+    let short = run_precompile<RevisedRecovery>(
+        address: 1, input: InputData::copy_from(input.span(), offset: 0, len: 0), gas: 2799, mut tx,
+    )
+    core::assert(short.status != OK && short.gas_remaining == 0)
+    let frozen = run_precompile<HegotaDevnet0>(
+        address: 1, input: InputData::copy_from(input.span(), offset: 0, len: 0), gas: 2800, mut tx,
+    )
+    core::assert(frozen.status != OK)
+    let signer: u256 = 0x7156526fbd7a3c72969b54f64e42c10fbb768c8a
+    push_word_be(mut input, 0x456e9aea5e197a1f1af7a3e85a3212fa4049a3ba34c2289b4c860fc0b0c64ef3)
+    push_word_be(mut input, 28)
+    push_word_be(mut input, 0x9242685bf161793cc25603c231bc2f568eb630ea16aa137d2664ac8038825608)
+    push_word_be(mut input, 0x4f8ae3bd7535248d0bd448298cc2e2071e56992d0774dc340c368ae950852ada)
+    for exact in [5900 as u64, 3000] {
+        let low = run_precompile<RevisedRecovery>(
+            address: 1, input: InputData::copy_from(input.span(), offset: 0, len: 128), gas: exact - 1, mut tx,
+        )
+        core::assert(low.status == ERR_OUT_OF_GAS && tx.account_is_warm(signer) == (exact == 3000))
+        let ok = run_precompile<RevisedRecovery>(
+            address: 1, input: InputData::copy_from(input.span(), offset: 0, len: 128), gas: exact, mut tx,
+        )
+        core::assert(ok.status == OK && ok.output.len() == 32 && ok.gas_remaining == 0)
+        core::assert(tx.account_is_warm(signer))
+    }
 }

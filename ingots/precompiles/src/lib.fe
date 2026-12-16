@@ -94,15 +94,16 @@ pub fn recover_signer(hash: u256, recovery_id: u256, r: u256, s: u256) -> Option
 
 // Recover the signer address of (hash, v, r, s). Malformed or unrecoverable
 // signatures succeed with empty output.
-fn ecrecover<T: ByteSource>(_ input: T) -> Output {
+pub fn ecrecover<T: ByteSource>(_ input: T, gas: u64, base: u64) -> Output {
+    if gas < base { return failure(gas) }
     let hash = word_at(input, offset: 0)
     let v = word_at(input, offset: 32)
     let r = word_at(input, offset: 64)
     let s = word_at(input, offset: 96)
     let signer = if v != 27 && v != 28 { Option::None } else { recover_signer(hash, recovery_id: v - 27, r, s) }
     match signer {
-        Option::Some(address) => words([address], gas_used: 3000),
-        Option::None => Output { status: SUCCESS, gas_used: 3000, output: MemBuffer::empty() },
+        Option::Some(address) => words([address], gas_used: base),
+        Option::None => Output { status: SUCCESS, gas_used: base, output: MemBuffer::empty() },
     }
 }
 
@@ -112,8 +113,7 @@ pub fn run<T: ByteSource>(address: u256, input: T, gas: u64) -> Output {
     core::assert(is_precompile(address))
     let len = input.len()
     if address == 1 {
-        if gas < 3000 { return failure(gas) }
-        return ecrecover(input)
+        return ecrecover(input, gas, base: 3000)
     }
     if address == 2 || address == 3 || address == 4 {
         let (base, per_word): (u128, u128) = if address == 2 { (60, 12) }

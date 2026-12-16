@@ -155,6 +155,9 @@ pub fn begin_create<F: Rules, S: StateSource>(_ state: mut Transaction<S>, sende
 /// transient storage.
 pub fn run_precompile<F: Rules, S: StateSource>(address: u256, input: InputData, gas: u64, _ state: mut Transaction<S>) -> ExecutionResult {
     let outcome = if address == 4 { fevm_precompiles::identity(input.bytes(), gas) }
+        else if F::LOWER_ECRECOVER_BASE && address == ECRECOVER_ADDRESS {
+            fevm_precompiles::ecrecover(input, gas, base: 2800)
+        }
         else { fevm_precompiles::run(address, input, gas) }
     let status = if outcome.status == SUCCESS { OK }
         else if outcome.status == FAILURE { ERR_PRECOMPILE }
