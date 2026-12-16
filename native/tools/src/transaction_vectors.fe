@@ -39,6 +39,9 @@ fn matches_decode_error(_ expected: MemSpan, _ error: TxError) -> bool {
                 // encode parity wider than u8 or r/s wider than u256.
                 || name == "TransactionException.TYPE_4_INVALID_AUTHORITY_SIGNATURE"
             },
+            TxError::FrameFormat => name == "TransactionException.TYPE_6_INVALID_FRAME_FORMAT",
+            TxError::MaxFeeOverflow => name == "TransactionException.GASPRICE_OVERFLOW",
+            TxError::PriorityOverflow => name == "TransactionException.PRIORITY_OVERFLOW",
             TxError::UnknownType => name == "TransactionException.TYPE_NOT_SUPPORTED",
             TxError::InvalidSignature => name == "TransactionException.INVALID_SIGNATURE_VRS",
             TxError::Allocation => false,

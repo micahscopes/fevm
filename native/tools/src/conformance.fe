@@ -705,6 +705,13 @@ fn check(_ expect: Expect, _ output: Output, timeout: u64, lazy: bool) -> Result
         let got = if invalid.is_null() { format!("valid") } else { format!("invalid ", invalid.text()) }
         verdict.problems.push(format!("expected ", expected, ", got ", got))
     }
+    if status == "undecodable" && !invalid.is_null() && let Option::Some(ref exception) = expect.exception {
+        let matched = match blocks::exceptions(invalid.text()) {
+            Option::Some(names) => blocks::shares_a_name(exception.span(), names.span()),
+            Option::None => false,
+        }
+        if !matched { verdict.problems.push(format!("expected ", exception, ", got ", invalid.text())) }
+    }
     if hex_number(result["logs_hash"].text())? != expect.logs_hash {
         verdict.problems.push(format!("logs hash ", result["logs_hash"].text(), " != ", expect.logs))
     }
@@ -731,7 +738,7 @@ fn check(_ expect: Expect, _ output: Output, timeout: u64, lazy: bool) -> Result
                 verdict.problems.push(format!("lazy run: ", difference.text()))
             }
         },
-        Option::None => if lazy { verdict.problems.push(format!("no lazy run")) },
+        Option::None => if lazy && status != "undecodable" { verdict.problems.push(format!("no lazy run")) },
     }
     if verdict.problems.len() == 1 {
         return Result::Ok(Verdict::new(PASSED))

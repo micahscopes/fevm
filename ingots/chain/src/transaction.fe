@@ -12,6 +12,9 @@ use fevm_rlp::Decoder
 
 /// Why a transaction does not decode.
 pub enum TxError {
+    FrameFormat,
+    MaxFeeOverflow,
+    PriorityOverflow,
     /// Its first byte is neither a transaction type, 1 to 4, nor the prefix
     /// of a legacy transaction's list.
     UnknownType,
@@ -178,6 +181,18 @@ fn decode_frame_transaction<F: Rules>(_ bytes: MemSpan) -> Result<TxError, (TxRe
             Option::None => Result::Err(TxError::Allocation),
         },
         Result::Err(FrameDecodeError::Allocation) => Result::Err(TxError::Allocation),
-        Result::Err(_) => Result::Err(TxError::Malformed),
+        Result::Err(error) => {
+            // Preserve the earlier public error categories on the frozen pins.
+            if let Fork::HegotaV010 = F::FORK {
+                return Result::Err(match error {
+                    FrameDecodeError::MaxFeeOverflow => TxError::MaxFeeOverflow,
+                    FrameDecodeError::PriorityOverflow => TxError::PriorityOverflow,
+                    FrameDecodeError::Malformed => TxError::Malformed,
+                    FrameDecodeError::Allocation => TxError::Allocation,
+                    _ => TxError::FrameFormat,
+                })
+            }
+            Result::Err(TxError::Malformed)
+        },
     }
 }

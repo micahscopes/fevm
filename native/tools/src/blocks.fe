@@ -170,7 +170,7 @@ pub fn encode(_ test: Value, _ forks: MemVec<(u64, MemBuffer)>, run: ChainRun, h
 
 // The EEST exceptions, `|`-separated, that each reason the driver gives for
 // an invalid block stands for.
-fn exceptions(_ reason: MemSpan) -> Option<DynString> {
+pub fn exceptions(_ reason: MemSpan) -> Option<DynString> {
     let names: DynString = if reason == "too_large" {
         "BlockException.RLP_BLOCK_LIMIT_EXCEEDED"
     } else if reason == "malformed" {
@@ -209,6 +209,12 @@ fn exceptions(_ reason: MemSpan) -> Option<DynString> {
         "BlockException.IMPORT_IMPOSSIBLE_UNCLES_OVER_PARIS"
     } else if reason == "undecodable.unknown_type" {
         "TransactionException.TYPE_NOT_SUPPORTED"
+    } else if reason == "undecodable.frame_format" {
+        "TransactionException.TYPE_6_INVALID_FRAME_FORMAT"
+    } else if reason == "undecodable.fee_overflow" {
+        "TransactionException.GASPRICE_OVERFLOW"
+    } else if reason == "undecodable.priority_overflow" {
+        "TransactionException.PRIORITY_OVERFLOW"
     } else if reason == "undecodable.malformed" {
         "BlockException.RLP_STRUCTURES_ENCODING"
     } else if reason == "undecodable.invalid_signature" {
@@ -297,7 +303,7 @@ fn exceptions(_ reason: MemSpan) -> Option<DynString> {
 }
 
 // Whether `expected` and `names`, each `|`-separated, share a name.
-fn shares_a_name(_ expected: MemSpan, _ names: MemSpan) -> bool {
+pub fn shares_a_name(_ expected: MemSpan, _ names: MemSpan) -> bool {
     for name in names.split(b'|') {
         for alternative in expected.split(b'|') {
             if alternative == name { return true }

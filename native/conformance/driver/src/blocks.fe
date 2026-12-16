@@ -55,8 +55,11 @@ fn header_error(_ error: HeaderError) -> String<27> {
     }
 }
 
-fn tx_error(_ error: TxError) -> String<17> {
+pub fn tx_error(_ error: TxError) -> String<17> {
     match error {
+        TxError::FrameFormat => "frame_format",
+        TxError::MaxFeeOverflow => "fee_overflow",
+        TxError::PriorityOverflow => "priority_overflow",
         TxError::UnknownType => "unknown_type",
         TxError::Malformed => "malformed",
         TxError::InvalidSignature => "invalid_signature",

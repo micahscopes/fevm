@@ -893,6 +893,9 @@ const VERSIONED_HASH_VERSION_KZG: u256 = 0x01
 
 /// Why a type 0x06 frame transaction fails to decode at Bogota.
 pub enum FrameDecodeError {
+    FrameGasOverflow,
+    MaxFeeOverflow,
+    PriorityOverflow,
     Malformed,
     UnknownMode,
     ReservedFlags,
@@ -996,6 +999,7 @@ impl FrameTx {
             var unknown_mode = false
             var reserved_flags = false
             var malformed_claim = false
+            var gas_overflow = false
             let frames_dec = mut fields.list()
             let max_mode: u64 = if F::TX_ASSERTIONS { 5 } else { 4 }
             while !frames_dec.is_empty() {
@@ -1006,8 +1010,11 @@ impl FrameTx {
                 if flags_word >= MAX_FRAME_FLAGS as u64 { reserved_flags = true }
                 let target = frame_dec.optional(20)
                 let limits = mut frame_dec.list()
-                let execution_limit = limits.u64()
-                let state_limit = limits.u64()
+                let execution = limits.bounded_uint(max: 8)
+                let state = limits.bounded_uint(max: 8)
+                if execution.is_none() || state.is_none() { gas_overflow = true }
+                let execution_limit: u64 = execution.unwrap_or(default: 0).downcast_unchecked()
+                let state_limit: u64 = state.unwrap_or(default: 0).downcast_unchecked()
                 let value = frame_dec.uint()
                 let data_span = frame_dec.bytes()
                 // Hashing a variable claim needs its exact proof boundary. Reject a
@@ -1035,8 +1042,8 @@ impl FrameTx {
                 if frames.try_push(frame).is_err() { allocated = false }
             }
             let fees = mut fields.list()
-            let max_fee = fees.uint()
-            let max_priority_fee_per_gas = fees.uint()
+            let fee = fees.bounded_uint(max: 32)
+            let priority = fees.bounded_uint(max: 32)
             var blob_versioned_hashes: MemVec<u256> = MemVec::new()
             let blobs = mut fields.list()
             while !blobs.is_empty() {
@@ -1044,6 +1051,9 @@ impl FrameTx {
                 if blob_versioned_hashes.try_push(hash).is_err() { allocated = false }
             }
             if !items.finish() { return Result::Err(FrameDecodeError::Malformed) }
+            if gas_overflow { return Result::Err(FrameDecodeError::FrameGasOverflow) }
+            let Option::Some(max_fee) = fee else { return Result::Err(FrameDecodeError::MaxFeeOverflow) }
+            let Option::Some(max_priority_fee_per_gas) = priority else { return Result::Err(FrameDecodeError::PriorityOverflow) }
             if nonce_keys_listed { return Result::Err(FrameDecodeError::NonceKeys) }
             if unknown_mode { return Result::Err(FrameDecodeError::UnknownMode) }
             if reserved_flags { return Result::Err(FrameDecodeError::ReservedFlags) }

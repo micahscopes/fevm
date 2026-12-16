@@ -230,9 +230,27 @@ uses (out: mut Stdout)
     }
     if version == 12 {
         let raw = reader.data.slice(offset: reader.position, len: reader.data.len() - reader.position)
-        let Result::Ok((request, _)) = decode_transaction_at(fork: fork, raw) else { return Result::Err(2) }
+        let decoded = decode_transaction_at(fork: fork, raw)
         reader.position = reader.data.len()
-        return Result::Ok((block, config, world, request))
+        return match decoded {
+            Result::Ok((request, _)) => Result::Ok((block, config, world, request)),
+            Result::Err(fevm_chain::TxError::Allocation) => Result::Err(host_error("transaction allocation failed")),
+            Result::Err(error) => {
+                // No execution took place. Report the original state and empty logs.
+                var text = MemBuffer::empty()
+                with (mut text) {
+                    "{\"invalid\":\"undecodable.".fmt(mut text)
+                    blocks::tx_error(error).fmt(mut text)
+                    "\",\"status\":\"undecodable\",\"host_failure\":false,\"gas_used\":0,\"logs_hash\":\"".fmt(mut text)
+                    write_hex_word(logs_hash(LogBuffer::new()))
+                    "\"".fmt(mut text)
+                    write_world(world)
+                    "}".fmt(mut text)
+                }
+                println!(text)
+                Result::Err(0)
+            },
+        }
     }
     let kind: u8 = reader.word(bytes: 1).downcast_unchecked()
     let signed_chain = reader.word(bytes: 1) == 1

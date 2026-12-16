@@ -63,14 +63,24 @@ impl Decoder {
         word
     }
 
-    // An integer of at most `max` bytes.
-    fn integer(mut self, max: usize) -> u256 uses (rlp: MemSpan) {
+    /// Report an oversized canonical integer separately from invalid RLP.
+    /// A leading zero still fails the enclosing list, even on overflow.
+    pub fn bounded_uint(mut self, max: usize) -> Option<u256> uses (rlp: MemSpan) {
         let (start, len) = self.payload(list: false)
-        if len > max || (len > 0 && rlp[start] == 0) {
+        if len > 0 && rlp[start] == 0 {
+            self.fail()
+            return Option::None
+        }
+        if len > max || len > 32 { return Option::None }
+        Option::Some(Self::word(start, len))
+    }
+
+    fn integer(mut self, max: usize) -> u256 uses (rlp: MemSpan) {
+        let Option::Some(value) = self.bounded_uint(max) else {
             self.fail()
             return 0
         }
-        Self::word(start, len)
+        value
     }
 
     /// An integer: its big-endian bytes without leading zeros, none for zero.
@@ -498,4 +508,25 @@ fn rlp_ends_loops_over_a_failed_list() {
         core::assert(sum == 1 && outer.failed)
         core::assert(!items.finish())
     }
+}
+
+#[test]
+fn rlp_bounded_integer_distinguishes_width_from_encoding() {
+    // A canonical nine-byte value overflows a u64 but leaves the next field readable.
+    let wide = input([0x89, 1, 0, 0, 0, 0, 0, 0, 0, 0, 7], len: 11)
+    let rlp = wide.span()
+    with (rlp) {
+        var items = Decoder::new()
+        core::assert(items.bounded_uint(max: 8).is_none())
+        core::assert(items.u64() == 7)
+        core::assert(items.finish())
+    }
+    let padded = input([0x89, 0, 1], len: 10)
+    let rlp = padded.span()
+    with (rlp) {
+        var items = Decoder::new()
+        core::assert(items.bounded_uint(max: 8).is_none())
+        core::assert(!items.finish())
+    }
+    core::assert(!one_u64(input([0x89, 1], len: 10)))
 }
