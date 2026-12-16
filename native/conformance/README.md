@@ -487,8 +487,48 @@ for suite in state_tests blockchain_tests; do
 done
 ```
 
+With the native driver built at `-O 0` on Linux, the two EIP-8483
+`excess_below_pre_fork` block fixtures terminated with signal 11 on an 8 MiB stack. Both
+completed with a 32 MiB stack. For that build, set `ulimit -s 32768` in
+the shell running the block tests.
+
 For a frame state test the driver decodes the complete typed transaction
 from `txbytes`. The runner compares the encoded receipt with the fixture's
 `rlp`, including the payer, each frame's status and both gas charges.
 Ordinary receipts use a single status. The transaction-only suite checks
 decoding and static validity separately from execution.
+
+### Frame-only Bogota fixtures
+
+The [execution-specs Bogota branch at 0e5e8db2](https://github.com/ethereum/execution-specs/tree/0e5e8db25af8371453444d6c8778966a47d219b0)
+uses Amsterdam plus EIP-8141. Its blocks omit the Hegotá registration
+contracts. The fixture label is `Bogota` in both suites. Select
+`--bogota-frames` for the frame-only suite and `--hegota-v0.1.0` for the
+release above. Combining the switches is an error.
+
+To reproduce the fee product tests, set `specs` to the pinned checkout and
+`fixtures` to a fresh absolute output path. Run the following from the FeVM
+root with the previously built tools and driver.
+
+```sh
+(cd "$specs" && uv run --locked --no-default-groups --group test fill \
+  --fork Bogota --output="$fixtures" \
+  -k 'tip_products_beyond_256_bits or tip_beyond_256_bits' \
+  tests/bogota/eip8141_frame_transactions)
+for suite in state_tests blockchain_tests; do
+  native/out/tools/fevm_tools conformance --bogota-frames \
+    --executable native/out/tools/fevm_conformance \
+    --fixtures "$fixtures/$suite" --out "native/out/tip-$suite"
+done
+```
+
+For all frame tests, omit the `-k` expression when filling the fixtures.
+With that full output, run the two suites above and then the 78 transaction
+cases with the same pinned checkout and locked dependencies.
+
+```sh
+native/out/tools/fevm_tools transaction-vectors --bogota-frames "$fixtures/transaction_tests"
+```
+
+The blockchain tests exercise the chain driver. The additional
+`blockchain_tests_engine` fixtures require an Engine API implementation.

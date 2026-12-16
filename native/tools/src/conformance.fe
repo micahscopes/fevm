@@ -1,7 +1,7 @@
 use core::{HashMap, MemBuffer, MemSlice, MemSpan, MemVec, Option}
 use core::hash::sha256_word
 use core::num::IntDowncast
-use fevm::fork_selection
+use fevm::{Fork, fork_selection}
 use ingot::{blocks, host, named, parse_u64, seconds, succeed}
 use json::{Key, Value, parse}
 use std::abi::DynString
@@ -54,7 +54,7 @@ pub struct Options {
     select: MemVec<Arg>,
     // The forks and networks to run; all that fevm runs if none.
     forks: MemVec<Arg>,
-    hegota_v010: bool,
+    bogota_rules: Fork,
     // Whether `fevm_lazy` is the driver, which runs each state test again
     // over a lazy world.
     lazy: bool,
@@ -74,15 +74,18 @@ impl Options {
         var jobs: Option<u64> = Option::None
         var timeout: u64 = 120
         var select: MemVec<Arg> = MemVec::new()
-        var hegota_v010 = false
+        var bogota_rules = Fork::HegotaDevnet0
         var lazy = false
         var run = blocks::ChainRun::Chain
         var i: usize = 2
         while i < args.count() {
             let name = args.get(i)
             i += 1
-            if name == "--hegota-v0.1.0" {
-                hegota_v010 = true
+            if name == "--hegota-v0.1.0" || name == "--bogota-frames" {
+                if bogota_rules.wire_byte() != Fork::HegotaDevnet0.wire_byte() {
+                    return Result::Err(format!("select only one Bogota fixture revision"))
+                }
+                bogota_rules = if name == "--bogota-frames" { Fork::BogotaFrames } else { Fork::HegotaV010 }
                 continue
             }
             if name == "--lazy" {
@@ -149,7 +152,7 @@ impl Options {
         match (fixtures, out) {
             (Option::Some(fixtures), Option::Some(out)) => Result::Ok(
                 Options {
-                    fe, executable, fixtures, out, level, jobs, timeout, select, forks, hegota_v010, lazy: lazy || !run.is_chain(),
+                    fe, executable, fixtures, out, level, jobs, timeout, select, forks, bogota_rules, lazy: lazy || !run.is_chain(),
                     run,
                 },
             ),
@@ -1035,7 +1038,8 @@ uses (fs: mut Fs, proc: mut Spawn, clock: Clock, out: mut Stdout)
     )?
     report.set("dirty", Value::Bool(!changes.is_empty()))
     report.set("level", Value::string(options.level))
-    report.set("hegota_v010", Value::Bool(options.hegota_v010))
+    report.set("hegota_v010", Value::Bool(options.bogota_rules.wire_byte() == Fork::HegotaV010.wire_byte()))
+    report.set("bogota_frames", Value::Bool(options.bogota_rules.wire_byte() == Fork::BogotaFrames.wire_byte()))
     report.set("lazy", Value::Bool(options.lazy))
     report.set("stateless", Value::Bool(options.run.is_stateless()))
     if options.run.is_paths() { report.set("paths", Value::Bool(true)) }
@@ -1108,13 +1112,13 @@ uses (fs: mut Fs, proc: mut Spawn, clock: Clock, out: mut Stdout)
             let (expect, input) = if member.value.has("blocks") {
                 let expect = named(what, blocks::ChainExpect::of(member.value))?
                 let forks = blocks::forks(case.network.span()).unwrap()
-                let input = named(what, blocks::encode(member.value, forks, run: options.run, hegota_v010: options.hegota_v010))?
+                let input = named(what, blocks::encode(member.value, forks, run: options.run, bogota_rules: options.bogota_rules))?
                 (Expected::Chain(expect), input)
             } else {
                 let entry = ref member.value["post"].members()[fork].value[case.index]
                 case.indexes = Option::Some(Indexes::of(entry))
                 let expect = named(what, Expect::of(entry))?
-                let rules = blocks::fixture_rules(case.network.span(), options.hegota_v010).unwrap()
+                let rules = blocks::fixture_rules(case.network.span(), options.bogota_rules).unwrap()
                 // Explicitly signed fixtures cannot be reconstructed from the sender.
                 // Select the wire input independently of the expected exception.
                 let tx = ref member.value["transaction"]

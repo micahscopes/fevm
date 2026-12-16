@@ -399,6 +399,7 @@ the new pin. The interpreter reads the resulting `Rules` constants, such as
 | `BogotaEip8298` | `HegotaDevnet0` with EIP-8298 (SETCODEFROM, 43032fdb) in place of EIP-7851 | `bogota-eip8298`, 3 |
 | `BogotaProvisional` | `HegotaDevnet0` with EIP-7906, EIP-8250, EIP-4758, EIP-8253 and EIP-8272 | `bogota-provisional`, 4 |
 | `HegotaV010` | fixed claims with EIP-8141 at 2a8d5a46 for tests-hegota-devnet@v0.1.0 | `hegota-v0.1.0`, 23 |
+| `BogotaFrames` | Amsterdam plus EIP-8141 at 2a8d5a46 for execution-specs 0e5e8db2 | `bogota-frames`, 24 |
 | `Pr12930` | #12930 variable-length claims, memory-form HASCLAIM, and the 36-byte key verifier | `bogota+12930`, 16 |
 | `Pr12907` | #12907 approval scope flags restricted to VERIFY | `bogota+12907`, 17 |
 | `Pr12907And12930` | #12907 and #12930 together | `bogota+12907+12930`, 18 |
@@ -406,6 +407,11 @@ the new pin. The interpreter reads the resulting `Rules` constants, such as
 | `Pr12845` | #12845 SSZ envelope with fixed claims and SHA-256 signing | `bogota+12845`, 20 |
 | `Pr12845Keyed` | SSZ with EIP-8250 nonce keys | `bogota+8250+12845`, 21 |
 | `Pq40Keyed` | 40-byte signing with EIP-8250 nonce keys | `bogota+8250+12930+12931+12932`, 22 |
+
+For the [revised recovery charge](https://github.com/ethereum/EIPs/commit/aa898f9d7fb96663cb153d90f97319749a0bffa0),
+a host can use `With<Eip8151AtAa898f9d, BogotaFrames>`. This sets the
+ECRECOVER precompile base to 2,800 gas. The published Hegotá profiles
+retain the 3,000 gas base. Neither changes the secp256k1 proof charge.
 
 The session and case bytes 0 and 1 are Osaka and Amsterdam.
 The command line accepts only the sets in the table. A host can combine other

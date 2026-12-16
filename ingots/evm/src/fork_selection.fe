@@ -114,7 +114,7 @@ fn modifier(_ byte: u8) -> bool { byte == b'+' || byte == b'-' }
 
 /// Whether the name uses the Bogota proposal syntax or a named pin alias.
 pub fn is_bogota(_ name: MemSpan) -> bool {
-    if name == "hegota-v0.1.0" || name == "hegota-devnet-0" || name == "bogota-eip8298" || name == "bogota-provisional" {
+    if name == "bogota-frames" || name == "hegota-v0.1.0" || name == "hegota-devnet-0" || name == "bogota-eip8298" || name == "bogota-provisional" {
         return true
     }
     if !name.starts_with("bogota") && !name.starts_with("Bogota") { return false }
@@ -127,6 +127,7 @@ pub fn parse(_ name: MemSpan) -> Result<MemBuffer, Fork> {
     if name == "amsterdam" || name == "Amsterdam" { return Result::Ok(Fork::Amsterdam) }
     // The EIP numbers match devnet-0. Only the explicit revision selects the new verifier.
     if name == "hegota-v0.1.0" { return Result::Ok(Fork::HegotaV010) }
+    if name == "bogota-frames" { return Result::Ok(Fork::BogotaFrames) }
     if name == "hegota-devnet-0" { return Result::Ok(Fork::HegotaDevnet0) }
     if name == "bogota-eip8298" { return Result::Ok(Fork::BogotaEip8298) }
     if name == "bogota-provisional" { return Result::Ok(Fork::BogotaProvisional) }

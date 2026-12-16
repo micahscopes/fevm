@@ -29,6 +29,7 @@ pub enum Fork {
     Pr12845Keyed,
     Pq40Keyed,
     HegotaV010,
+    BogotaFrames,
 }
 
 impl Copy for Fork {}
@@ -47,6 +48,7 @@ const FORK_PR_12845: u8 = 20
 const FORK_PR_12845_KEYED: u8 = 21
 const FORK_PQ40_KEYED: u8 = 22
 const FORK_HEGOTA_V010: u8 = 23
+const FORK_BOGOTA_FRAMES: u8 = 24
 
 impl Fork {
     /// The selector stored in session requests and native test cases.
@@ -65,6 +67,7 @@ impl Fork {
             Fork::Pr12845Keyed => FORK_PR_12845_KEYED,
             Fork::Pq40Keyed => FORK_PQ40_KEYED,
             Fork::HegotaV010 => FORK_HEGOTA_V010,
+            Fork::BogotaFrames => FORK_BOGOTA_FRAMES,
         }
     }
 
@@ -84,6 +87,7 @@ impl Fork {
             FORK_PR_12845_KEYED => Option::Some(Fork::Pr12845Keyed),
             FORK_PQ40_KEYED => Option::Some(Fork::Pq40Keyed),
             FORK_HEGOTA_V010 => Option::Some(Fork::HegotaV010),
+            FORK_BOGOTA_FRAMES => Option::Some(Fork::BogotaFrames),
             _ => Option::None,
         }
     }
@@ -103,6 +107,7 @@ impl Fork {
             Fork::Pr12845Keyed => Pr12845Keyed::EIP_IDS,
             Fork::Pq40Keyed => Pq40Keyed::EIP_IDS,
             Fork::HegotaV010 => HegotaV010::EIP_IDS,
+            Fork::BogotaFrames => BogotaFrames::EIP_IDS,
         }
     }
 
@@ -123,6 +128,7 @@ impl Fork {
             Fork::Pr12845Keyed => 2,
             Fork::Pq40Keyed => 2,
             Fork::HegotaV010 => 2,
+            Fork::BogotaFrames => 2,
         }
     }
 
@@ -145,6 +151,7 @@ impl Fork {
             Fork::Pr12845Keyed => proposal_settings<Pr12845Keyed>(),
             Fork::Pq40Keyed => proposal_settings<Pq40Keyed>(),
             Fork::HegotaV010 => proposal_settings<HegotaV010>(),
+            Fork::BogotaFrames => proposal_settings<BogotaFrames>(),
         }
     }
 
@@ -634,6 +641,7 @@ pub type Pq40Keyed = With<Eip8250At247fb3ff, WideBase<{Fork::Pq40Keyed}>>
 
 /// Fixed claims with the verifier revision used by tests-hegota-devnet@v0.1.0.
 pub type HegotaV010 = ModernFrameBase<{Fork::HegotaV010}>
+pub type BogotaFrames = With<Eip8141At2a8d5a46, AmsterdamAt<{Fork::BogotaFrames}>>
 
 /// SSZ with the separate, fixed-claim envelope and SHA-256 signing domain.
 type SszBase<const NAME: Fork> =

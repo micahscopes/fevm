@@ -21,6 +21,8 @@ use std::io::Stdout
 const OSAKA_SHA256: u256 = 0x1581ef06f235fb5ce610e2a6e4d662775f1c6dcb85b8c5c7b1de4d51308755c1
 const AMSTERDAM_SHA256: u256 = 0x80e0ddfa3ae25a57a4f127f7208a7eaa13ded57ccbf7b44e3bd781540bb8fca6
 
+// execution-specs 0e5e8db2, tests/bogota/eip8141_frame_transactions, Bogota only.
+const BOGOTA_FRAMES_SHA256: u256 = 0x2adad632fdb1b62b501e18d5c961c749b659ab0721900164854c0e73fba084ea
 const HEGOTA_V010_SHA256: u256 = 0xe893c7e42317988b5ab6d2e88ca2df9714b21f358f03fee62aeb3bf4f721e66f
 
 fn matches_decode_error(_ expected: MemSpan, _ error: TxError) -> bool {
@@ -160,7 +162,7 @@ uses (fs: Fs, out: mut Stdout)
         fixtures.push(data)
     }
     if digest.finish_word() != sha256 {
-        return Result::Err(format!(dir, ": SHA-256 differs from the pinned EthLib transaction corpus"))
+        return Result::Err(format!(dir, ": SHA-256 differs from the pinned transaction corpus"))
     }
     var passed: usize = 0
     var failed: usize = 0
@@ -190,12 +192,16 @@ uses (fs: Fs, out: mut Stdout)
 }
 
 pub fn run() -> Result<MemBuffer, ()> uses (args: Args, fs: Fs, out: mut Stdout) {
+    if args.count() == 4 && args.get(2) == "--bogota-frames" {
+        let dir = format!(args.get(3), "/for_bogota")
+        return suite<fevm::BogotaFrames>(dir.span(), "Bogota".span(), BOGOTA_FRAMES_SHA256)
+    }
     if args.count() == 4 && args.get(2) == "--hegota-v0.1.0" {
         let dir = format!(args.get(3), "/for_bogota")
         return suite<fevm::HegotaV010>(dir.span(), "Bogota".span(), HEGOTA_V010_SHA256)
     }
     if args.count() != 3 {
-        return Result::Err(format!("usage: fevm_tools transaction-vectors <EthLib transactions directory>"))
+        return Result::Err(format!("usage: fevm_tools transaction-vectors [--hegota-v0.1.0 | --bogota-frames] <transaction fixture directory>"))
     }
     let dir = args.get(2)
     let osaka = format!(dir, "/for_osaka")

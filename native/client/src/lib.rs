@@ -66,6 +66,7 @@ pub enum Fork {
     Pr12845Keyed = 21,
     Pq40Keyed = 22,
     HegotaV010 = 23,
+    BogotaFrames = 24,
 }
 
 /// Host settings: the fork, limits and checks. `Config::osaka()` and
