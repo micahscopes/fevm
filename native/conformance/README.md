@@ -397,6 +397,12 @@ the corpus in path order and reports valid signatures, invalid signatures
 with well-formed inputs, and malformed inputs separately.
 It also verifies the signature and public key from the pinned signing
 fixture against its input message. This checks verification only.
+A synthetic proof frame carries the same key and signature with the first
+32 message bytes. The verifier restores four zero bytes. PR #12930 accepts
+the proof at 21,300 gas, including 100 gas for warm access, and rejects it
+at 21,299 gas. The 40-byte profile rejects it even at 23,600 gas. The
+fixture supplies a signature over its own message, independent of the
+synthetic transaction hash.
 The optional final argument supplies the generated Solidity tests for the
 40-byte verifier. The runner checks the source digest and extracts the
 10 valid and 27 invalid signatures for native verification. This covers

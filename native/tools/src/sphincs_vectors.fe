@@ -1,6 +1,9 @@
 // The pinned EthLib leanSPHINCS-144 verification corpus.
-use core::{MemBuffer, MemSpan, MemVec}
+use core::{MemBuffer, MemSpan, MemVec, Option}
 use core::hash::Sha256
+use fevm::{Config, Evm, Fork, FrameTx, TxRequest, WorldState, default_block_env}
+use fevm::frame::{FRAME_MODE_PROOF, FRAME_MODE_VERIFY, LEANSPHINCS_VERIFIER, TxFrame}
+use fevm::status::{INVALID_CLAIM, OK, VALID}
 use fevm_precompiles::leansphincs_compact::{self, MSG_LEN, PK_LEN, SIGNATURE_LEN}
 use ingot::conformance::hex_bytes
 use ingot::named
@@ -102,7 +105,50 @@ pub fn run(_ dir: MemSpan) -> Result<MemBuffer, ()> uses (fs: Fs, out: mut Stdou
     if !leansphincs_compact::verify(public_key: key.span(), message: message.span(), signature: signature.span()) {
         return Result::Err(format!(file, ": published signature rejected"))
     }
-    println!(file, ": published signature verified")
+    // The last four bytes of this signed message are zero. PR 12930
+    // carries the first 32 bytes and restores the padding for verification.
+    for i in 32..36 {
+        if message[i] != 0 { return Result::Err(format!("expected a padded signing message")) }
+    }
+    var payload = hex_bytes("0x2420".span())?
+    payload.extend_from(key.span())
+    payload.extend_from(message.span().slice(offset: 0, len: 32))
+    payload.extend_from(signature.span())
+    compact_frame(payload.span(), Fork::Pr12930, 21300, true)?
+    compact_frame(payload.span(), Fork::Pr12930, 21299, false)?
+    compact_frame(payload.span(), Fork::Pq40, 23600, false)?
+    println!(file, ": published signature verified, compact proof gas and profile checks passed")
+    Result::Ok(())
+}
+
+fn compact_frame(_ payload: MemSpan, _ fork: Fork, _ gas: u64, _ accept: bool) -> Result<MemBuffer, ()> {
+    var frames: MemVec<TxFrame> = MemVec::new()
+    frames.push(TxFrame {
+        mode: FRAME_MODE_PROOF, flags: 0, target: Option::Some(LEANSPHINCS_VERIFIER),
+        execution_limit: gas, state_limit: 0, value: 0, data: MemBuffer::from_span(payload),
+    })
+    frames.push(TxFrame {
+        mode: FRAME_MODE_VERIFY, flags: 3, target: Option::None,
+        execution_limit: 50000, state_limit: 0, value: 0, data: MemBuffer::empty(),
+    })
+    let tx = FrameTx {
+        chain_id: 1, nonce_keys: MemVec::new(), nonce: 0, sender: 0x1111, frames,
+        max_fee: 1000000, max_priority_fee_per_gas: 1, blob_versioned_hashes: MemVec::new(),
+    }
+    let code = hex_bytes("0x60035f5faa".span())?
+    var world = WorldState::empty()
+    if !world.set_balance(tx.sender, 10_000_000) || world.set_code(address: tx.sender, code: code.span()) != OK {
+        return Result::Err(format!("could not install the compact proof account"))
+    }
+    var block = default_block_env()
+    block.chainid = 1
+    block.gaslimit = 1_000_000
+    var ticker = ()
+    var evm = Evm::new(world, Config::of(fork))
+    let receipt = evm.transact(TxRequest::frame(tx), block, mut ticker)
+    if (accept && (receipt.invalid != VALID || receipt.status != OK)) || (!accept && receipt.invalid != INVALID_CLAIM) {
+        return Result::Err(format!("unexpected compact proof result at gas ", gas, ": ", receipt.invalid))
+    }
     Result::Ok(())
 }
 
