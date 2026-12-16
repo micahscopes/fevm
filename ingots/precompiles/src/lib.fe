@@ -4,6 +4,7 @@ use curves::{p256, secp256k1}
 use keccak::{ByteSource, Keccak256}
 pub use hashes::{ripemd160, sha256}
 pub use leansphincs::{self, verify as verify_leansphincs}
+pub use leansphincs_compact::{self}
 
 /// The call returned output and consumed `gas_used`.
 pub const SUCCESS: u8 = 0

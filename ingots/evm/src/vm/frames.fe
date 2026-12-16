@@ -3,7 +3,7 @@
 use core::{Box, MemBuffer, MemVec, Option, Result}
 use keccak::Keccak256
 use ingot::fork::Rules
-use ingot::frame::{ECRECOVER_ADDRESS, is_protocol_verifier, is_pure_callee}
+use ingot::frame::{ECRECOVER_ADDRESS, is_protocol_verifier_for, is_pure_callee}
 use ingot::source::StateSource
 use ingot::gas::{ACCOUNT_WRITE, NEW_ACCOUNT, STATE_BYTE, StateGas, account_access}
 use ingot::state::{address_word, delegation, execution_delegate}
@@ -337,7 +337,7 @@ impl Vm {
         // EIP-7702: a delegated account runs its delegate's code, whose access is charged too.
         // EIP-8141: an indicator at a protocol verifier is ignored; direct calls halt.
         let code = state.code(code_address)
-        let delegate = if F::FRAME_TX && is_protocol_verifier(code_address) { Option::None } else { execution_delegate<F>(code) }
+        let delegate = if F::FRAME_TX && is_protocol_verifier_for<F>(code_address) { Option::None } else { execution_delegate<F>(code) }
         var runs_code = code.len() != 0
         if let Option::Some(delegate) = delegate {
             let warm = state.account_is_warm(delegate)
@@ -349,7 +349,7 @@ impl Vm {
             }
             // A delegate that is a precompile or protocol verifier runs nothing.
             runs_code = !is_precompile(delegate)
-                && !(F::FRAME_TX && is_protocol_verifier(delegate))
+                && !(F::FRAME_TX && is_protocol_verifier_for<F>(delegate))
                 && state.has_code(delegate)
         }
         // A CALL of value to an empty account creates it, for 25,000 gas or
@@ -393,7 +393,7 @@ impl Vm {
         }
         tracer.enter(CallStart { kind: op.downcast_unchecked(), depth: depth + 1, from: sender, to: code_address,
                                  value, gas: child_gas }, input: calldata.bytes())
-        if delegate.is_none() && F::FRAME_TX && is_protocol_verifier(code_address) {
+        if delegate.is_none() && F::FRAME_TX && is_protocol_verifier_for<F>(code_address) {
             let result = status_result(ERR_PROTOCOL_VERIFIER_CALL)
             tracer.leave(CallEnd { depth: depth + 1, status: result.status, gas: result.gas_remaining },
                          output: result.output.span())

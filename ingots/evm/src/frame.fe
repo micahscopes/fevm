@@ -3,7 +3,7 @@
 use core::{MemBuffer, MemSpan, MemVec, Option, Result}
 use core::ops::Ord
 use curves::{p256, secp256k1}
-use fevm_precompiles::{is_precompile, leansphincs, recover_signer}
+use fevm_precompiles::{is_precompile, leansphincs, leansphincs_compact, recover_signer}
 use fevm_rlp::{Decoder, Encoder}
 use keccak::{Keccak256, keccak256_word}
 use ingot::block::{
@@ -36,6 +36,8 @@ pub const MAX_FRAMES: usize = 64
 pub const EXPIRY_VERIFIER: u256 = 0x81413f0cf12e9b6a49b1d0439e081c577d57ffff
 pub const EXPIRY_DATA_LEN: usize = 8
 pub const PROOF_CLAIM_LEN: usize = 64
+pub(ingot) const MIN_VARIABLE_CLAIM_LEN: usize = 66
+pub(ingot) const MAX_VARIABLE_CLAIM_LEN: usize = 130
 // EIP-8141, Protocol Verifiers: secp256k1 and secp256r1 proof sizes.
 pub const SECP256K1_PROOF_LEN: usize = 65
 pub const P256_PROOF_LEN: usize = 128
@@ -208,6 +210,13 @@ pub fn is_protocol_verifier(_ address: u256) -> bool {
     addr == SECP256K1_VERIFIER || addr == P256_VERIFIER || addr == LEANSPHINCS_VERIFIER
 }
 
+pub(ingot) fn is_protocol_verifier_for<F: Rules>(_ address: u256) -> bool {
+    let address = address_word(address)
+    address == SECP256K1_VERIFIER || address == LEANSPHINCS_VERIFIER
+        || (!F::MODERN_FRAME_VERIFIERS && address == P256_VERIFIER)
+}
+
+
 /// Whether `address` is a system contract called by blocks at `F` (EIP-8298).
 pub fn is_system_contract<F: Rules>(_ address: u256) -> bool {
     let addr = address_word(address)
@@ -277,6 +286,53 @@ pub fn claim_word(_ bytes: MemSpan, _ offset: usize) -> u256 {
         i += 1
     }
     word
+}
+
+// Byte ranges shared by the codec, gas calculation, verifier, and HASCLAIM.
+pub(ingot) struct ClaimLayout {
+    pub key_start: usize,
+    pub message_start: usize,
+    pub end: usize,
+}
+impl Copy for ClaimLayout {}
+
+impl ClaimLayout {
+    pub fn key_len(self) -> usize { self.message_start - self.key_start }
+    pub fn message_len(self) -> usize { self.end - self.message_start }
+    pub fn uses_sig_hash(self, _ data: MemSpan) -> bool {
+        self.message_len() == 32 && claim_word(data, self.message_start) == 0
+    }
+}
+
+pub(ingot) fn proof_claim_layout<F: Rules>(_ data: MemSpan) -> Option<ClaimLayout> {
+    if !F::VARIABLE_CLAIMS {
+        if data.len() < PROOF_CLAIM_LEN { return Option::None }
+        return Option::Some(ClaimLayout { key_start: 0, message_start: 32, end: PROOF_CLAIM_LEN })
+    }
+    if data.len() < MIN_VARIABLE_CLAIM_LEN { return Option::None }
+    let key_len = data[0] as usize
+    let msg_len = data[1] as usize
+    if key_len < 32 || key_len > 64 || msg_len < 32 || msg_len > 64 { return Option::None }
+    let message_start = 2 + key_len
+    let end = message_start + msg_len
+    if data.len() < end { return Option::None }
+    for i in 2..message_start {
+        if data[i] != 0 {
+            return Option::Some(ClaimLayout { key_start: 2, message_start, end })
+        }
+    }
+    Option::None
+}
+
+// Preserve the original hash and gas APIs for malformed legacy proof frames.
+fn proof_start<F: Rules>(_ data: MemSpan) -> Option<usize> {
+    let _ = F::FRAME_DEPENDENCIES
+    if F::VARIABLE_CLAIMS {
+        let layout = proof_claim_layout<F>(data)?
+        Option::Some(layout.end)
+    } else {
+        Option::Some(if data.len() < PROOF_CLAIM_LEN { data.len() } else { PROOF_CLAIM_LEN })
+    }
 }
 
 /// One frame of a type 0x06 frame transaction.
@@ -603,6 +659,50 @@ impl FrameContext {
         false
     }
 
+    // Default VERIFY and setDelegate always require a 32-byte secp256k1 key and message.
+    pub(ingot) fn has_secp256k1_claim<F: Rules>(self, key: u256, message: u256) -> bool {
+        if !F::VARIABLE_CLAIMS {
+            return self.has_claim(verifier: SECP256K1_VERIFIER, key, message)
+        }
+        for i in 0..self.tx.frames.len() {
+            let frame = ref self.tx.frames[i]
+            if frame.mode != FRAME_MODE_PROOF { break }
+            if frame.resolve_target(sender: self.tx.sender) != SECP256K1_VERIFIER { continue }
+            let data = frame.data.span()
+            let Option::Some(layout) = proof_claim_layout<F>(data) else { continue }
+            if layout.key_len() != 32 || layout.message_len() != 32 { continue }
+            let msg = if layout.uses_sig_hash(data) { self.sig_hash } else { claim_word(data, layout.message_start) }
+            if claim_word(data, layout.key_start) == key && msg == message { return true }
+        }
+        false
+    }
+
+    pub(ingot) fn has_variable_claim<F: Rules>(self, verifier: u256, claim: MemSpan) -> bool {
+        for i in 0..self.tx.frames.len() {
+            let frame = ref self.tx.frames[i]
+            if frame.mode != FRAME_MODE_PROOF { break }
+            if frame.resolve_target(sender: self.tx.sender) != verifier { continue }
+            let data = frame.data.span()
+            let Option::Some(layout) = proof_claim_layout<F>(data) else { continue }
+            if claim.len() != layout.end { continue }
+            var matches = true
+            let substitute = layout.uses_sig_hash(data)
+            for j in 0..layout.end {
+                let byte = if substitute && j >= layout.message_start {
+                    (self.sig_hash >> ((layout.end - 1 - j) * 8) as u256).downcast_truncate()
+                } else {
+                    data[j]
+                }
+                if byte != claim[j] {
+                    matches = false
+                    break
+                }
+            }
+            if matches { return true }
+        }
+        false
+    }
+
     /// Returns `Some(idx)` when `FRAMEDATALOAD`/`FRAMEDATACOPY` may read `frames[idx].data`.
     /// Returns `None` in a PROOF frame, out of bounds, or for a PROOF target frame.
     pub fn frame_data_index(self, index: u256) -> Option<usize> {
@@ -725,11 +825,28 @@ pub fn prove_with_protocol_verifiers<F: Rules>(verifiers: ref ProofVerifiers, ad
     let addr = address_word(address)
     if addr == SECP256K1_VERIFIER {
         gas >= SECP256K1_VERIFIER_GAS && verify_secp256k1(key, message, proof)
-    } else if addr == P256_VERIFIER {
+    } else if addr == P256_VERIFIER && !F::MODERN_FRAME_VERIFIERS {
         gas >= P256_VERIFIER_GAS && verify_p256(key, message, proof)
-    } else if addr == LEANSPHINCS_VERIFIER {
-        gas >= F::LEANSPHINCS_VERIFICATION_GAS && proof.len() == F::LEANSPHINCS_SIGNATURE_LENGTH
-            && verifiers.leansphincs<F>(key, message, signature: proof)
+    } else if addr == LEANSPHINCS_VERIFIER && !F::VARIABLE_CLAIMS {
+        if gas < F::LEANSPHINCS_VERIFICATION_GAS { return false }
+        if !F::MODERN_FRAME_VERIFIERS {
+            return verifiers.leansphincs<F>(key, message, signature: proof)
+        }
+        if proof.len() != leansphincs_compact::PROOF_LEN { return false }
+        let pk = proof.slice(offset: 0, len: leansphincs_compact::PK_LEN)
+        let signature = proof.slice(offset: leansphincs_compact::PK_LEN, len: leansphincs_compact::SIGNATURE_LEN)
+        keccak256_word(pk) == key && leansphincs_compact::verify_padded_word(public_key: pk, message, signature)
+    } else {
+        false
+    }
+}
+
+/// EIPs #12930 protocol verifier input, after resolving the message sentinel.
+pub fn prove_variable_protocol_verifier(address: u256, key: MemSpan, message: u256, proof: MemSpan, gas: u64) -> bool {
+    if address == SECP256K1_VERIFIER {
+        gas >= SECP256K1_VERIFIER_GAS && key.len() == 32 && verify_secp256k1(claim_word(key, 0), message, proof)
+    } else if address == LEANSPHINCS_VERIFIER {
+        gas >= 21200 && leansphincs_compact::verify_padded_word(public_key: key, message, signature: proof)
     } else {
         false
     }
@@ -766,7 +883,7 @@ pub enum FrameDecodeError {
 }
 impl Copy for FrameDecodeError {}
 
-fn encode_frame(_ rlp: mut Encoder, _ frame: TxFrame, elide_proof: bool) {
+fn encode_frame<F: Rules>(_ rlp: mut Encoder, _ frame: TxFrame, elide_proof: bool) -> Option<()> {
     let item = rlp.begin()
     rlp.uint(frame.mode as u256)
     rlp.uint(frame.flags as u256)
@@ -780,9 +897,8 @@ fn encode_frame(_ rlp: mut Encoder, _ frame: TxFrame, elide_proof: bool) {
     rlp.end(limits)
     rlp.uint(frame.value)
     if elide_proof && frame.mode == FRAME_MODE_PROOF {
-        let len = frame.data.len()
-        let claim_len = if len >= PROOF_CLAIM_LEN { PROOF_CLAIM_LEN } else { len }
-        let proof_len = len - claim_len
+        let claim_len = proof_start<F>(frame.data.span())?
+        let proof_len = frame.data.len() - claim_len
         let elided = rlp.begin()
         rlp.bytes(frame.data.slice(offset: 0, len: claim_len))
         rlp.uint(proof_len as u256)
@@ -791,9 +907,11 @@ fn encode_frame(_ rlp: mut Encoder, _ frame: TxFrame, elide_proof: bool) {
         rlp.bytes(frame.data.span())
     }
     rlp.end(item)
+    Option::Some(())
 }
 
 fn encode_frame_tx_body<F: Rules>(_ tx: FrameTx, elide_proof: bool) -> Option<MemBuffer> {
+    let _ = F::FRAME_DEPENDENCIES
     var rlp = Encoder::new()
     rlp.uint(FRAME_TX_TYPE as u256)
     let list = rlp.begin()
@@ -810,7 +928,7 @@ fn encode_frame_tx_body<F: Rules>(_ tx: FrameTx, elide_proof: bool) -> Option<Me
     rlp.fixed(address_word(tx.sender), len: 20)
     let frames = rlp.begin()
     for i in 0..tx.frames.len() {
-        encode_frame(mut rlp, tx.frames[i], elide_proof)
+        encode_frame<F>(mut rlp, tx.frames[i], elide_proof)?
     }
     rlp.end(frames)
     let fees = rlp.begin()
@@ -832,6 +950,7 @@ impl FrameTx {
     /// `nonce_keys` without EIP-8250, modes >= 4 (including ASSERT without EIP-7906),
     /// reserved flags >= 8, wrong field widths and non-canonical RLP.
     pub fn decode_payload<F: Rules>(_ payload: MemSpan) -> Result<FrameDecodeError, FrameTx> {
+        let _ = F::FRAME_DEPENDENCIES
         let rlp = payload
         with (rlp) {
             var items = Decoder::new()
@@ -936,27 +1055,30 @@ impl FrameTx {
 
     /// EIP-8141 witness hash: keccak256 of concatenated keccak256(proof) for each PROOF frame.
     pub fn witness_hash(self) -> u256 {
+        self.witness_hash_for<HegotaDevnet0>().unwrap_or(default: 0)
+    }
+
+    pub fn witness_hash_for<F: Rules>(self) -> Option<u256> {
         var outer = Keccak256::new()
         for i in 0..self.frames.len() {
             let frame = ref self.frames[i]
             if frame.mode == FRAME_MODE_PROOF {
-                let len = frame.data.len()
-                let proof_start = if len >= PROOF_CLAIM_LEN { PROOF_CLAIM_LEN } else { len }
-                let proof_len = len - proof_start
+                let start = proof_start<F>(frame.data.span())?
+                let proof_len = frame.data.len() - start
                 var inner = Keccak256::new()
                 if proof_len != 0 {
-                    inner.update(frame.data.span(), offset: proof_start, len: proof_len)
+                    inner.update(frame.data.span(), offset: start, len: proof_len)
                 }
                 outer.update_word(inner.finish_word(), len: 32)
             }
         }
-        outer.finish_word()
+        Option::Some(outer.finish_word())
     }
 
     /// EIP-8141 transaction hash: `keccak256(0x06 || RLP([sig_hash, witness_hash]))`.
     pub fn tx_hash<F: Rules>(self) -> Option<u256> {
         let sig = self.sig_hash<F>()?
-        let wit = self.witness_hash()
+        let wit = self.witness_hash_for<F>()?
         var rlp = Encoder::new()
         rlp.uint(FRAME_TX_TYPE as u256)
         let list = rlp.begin()
@@ -989,14 +1111,13 @@ fn data_tokens(_ bytes: MemSpan) -> u128 {
     (bytes.len() + 3 * nonzero).downcast_unchecked()
 }
 
-fn frame_data_tokens(_ frame: TxFrame) -> u128 {
+fn frame_data_tokens<F: Rules>(_ frame: TxFrame) -> Option<u128> {
     if frame.mode == FRAME_MODE_PROOF {
-        let len = frame.data.len()
-        let claim_len = if len >= PROOF_CLAIM_LEN { PROOF_CLAIM_LEN } else { len }
-        let proof_len: u128 = (len - claim_len).downcast_unchecked()
-        data_tokens(frame.data.slice(offset: 0, len: claim_len)) + 4 * proof_len
+        let claim_len = proof_start<F>(frame.data.span())?
+        let proof_len: u128 = (frame.data.len() - claim_len).downcast_unchecked()
+        Option::Some(data_tokens(frame.data.slice(offset: 0, len: claim_len)) + 4 * proof_len)
     } else {
-        data_tokens(frame.data.span())
+        Option::Some(data_tokens(frame.data.span()))
     }
 }
 
@@ -1075,13 +1196,14 @@ pub fn frame_encoded_len(_ frame: TxFrame) -> usize {
 
 /// EIP-8141 at 4ac9c0fd / EIP-8250 intrinsic gas and frame floor for fork `F`.
 pub fn frame_intrinsic_gas_for<F: Rules>(_ tx: FrameTx) -> Option<FrameIntrinsicGas> {
+    let _ = F::FRAME_DEPENDENCIES
     var transfers: u128 = 0
     var standard_tokens: u128 = 0
     var content_bytes: u128 = 0
     for i in 0..tx.frames.len() {
         let frame = ref tx.frames[i]
         if pays_transfer(tx, frame) { transfers += 1 }
-        standard_tokens += frame_data_tokens(frame)
+        standard_tokens += frame_data_tokens<F>(frame)?
         content_bytes += frame_encoded_len(frame).downcast_unchecked()
     }
     let count: u128 = tx.frames.len().downcast_unchecked()
@@ -1173,8 +1295,10 @@ pub fn validate_frame_tx<F: Rules>(_ tx: FrameTx, chain_id: u256, _ config: Conf
         if frame.mode == FRAME_MODE_PROOF {
             if i > 0 && tx.frames[i - 1].mode != FRAME_MODE_PROOF { return Result::Err(INVALID_FRAME) }
             if frame.flags != 0 || frame.state_limit != 0 { return Result::Err(INVALID_FRAME) }
-            if frame.data.len() < PROOF_CLAIM_LEN { return Result::Err(INVALID_FRAME) }
-            if claim_word(frame.data.span(), 0) == 0 { return Result::Err(INVALID_FRAME) }
+            if proof_claim_layout<F>(frame.data.span()).is_none() { return Result::Err(INVALID_FRAME) }
+            if !F::VARIABLE_CLAIMS && claim_word(frame.data.span(), 0) == 0 {
+                return Result::Err(INVALID_FRAME)
+            }
         }
         if F::TX_ASSERTIONS && seen_assert && frame.mode != FRAME_MODE_ASSERT {
             return Result::Err(INVALID_FRAME)

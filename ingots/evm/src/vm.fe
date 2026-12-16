@@ -6,10 +6,10 @@ use ingot::state::{ECDSA_DISABLED_BIT, StorageKey, address_word, indicator}
 use swisstable::SwissTable
 use core::ops::{WrappingAdd, WrappingMul, WrappingSub}
 use ingot::constants::STACK_LIMIT
-use ingot::fork::{Amsterdam, BogotaEip8298, BogotaProvisional, Fork, HegotaDevnet0, Osaka, Rules, validate_proposals}
+use ingot::fork::{Amsterdam, BogotaEip8298, BogotaProvisional, Pr12930, Fork, HegotaDevnet0, Osaka, Rules, validate_proposals}
 use ingot::frame::{
     APPROVE_EXECUTION, APPROVE_NONE, APPROVE_PAYMENT, APPROVE_SCOPE_MASK, FRAME_MODE_ASSERT,
-    is_impure_opcode, is_system_contract, load_word_padded,
+    MAX_VARIABLE_CLAIM_LEN, MIN_VARIABLE_CLAIM_LEN, is_impure_opcode, is_system_contract, load_word_padded,
 }
 use ingot::journal::{Journal, PendingCodeEntry}
 use ingot::source::StateSource
@@ -951,16 +951,35 @@ impl Vm {
     }
 
     // EIP-8141: HASCLAIM (0xb4).
-    fn hasclaim<S: StateSource>(mut self, _ state: Transaction<S>) {
+    fn hasclaim<F: Rules, S: StateSource>(mut self, _ state: Transaction<S>) {
         if !self.holds(3) { return }
         let verifier = self.take()
-        let key = self.take()
-        let message = self.take()
+        let second = self.take()
+        let third = self.take()
         if !self.charge(HASCLAIM_GAS) { return }
-        match state.frame_context() {
-            Option::Some(ref ctx) => self.push_bool(ctx.has_claim(verifier, key, message)),
-            Option::None => self.fault(ERR_UNAVAILABLE),
+        let Option::Some(ref ctx) = state.frame_context() else {
+            self.fault(ERR_UNAVAILABLE)
+            return
         }
+        if !F::VARIABLE_CLAIMS {
+            self.push_bool(ctx.has_claim(verifier, key: second, message: third))
+            return
+        }
+        let offset = second
+        let len = third
+        if len < MIN_VARIABLE_CLAIM_LEN as u256 || len > MAX_VARIABLE_CLAIM_LEN as u256 {
+            self.push_bool(false)
+            return
+        }
+        let Option::Some(plan) = memory_expansion(current: self.memory_size, offset, len) else {
+            self.fault(ERR_OUT_OF_GAS)
+            return
+        }
+        let words = (len + 31) / 32
+        let word_cost: u128 = (3 * words).downcast_unchecked()
+        if !self.charge(word_cost + plan.gas as u128) || !self.expand_memory(plan.size) { return }
+        let claim = self.memory.slice(offset: offset.downcast_unchecked(), len: len.downcast_unchecked())
+        self.push_bool(ctx.has_variable_claim<F>(verifier, claim))
     }
 
     // EIP-7906: TXTRACE (0xb6). Pops param then index; 100 gas; halts outside ASSERT.
@@ -1321,7 +1340,7 @@ impl Vm {
                         },
                         0xb4 => if F::FRAME_TX {
                             self.gas_remaining = gas
-                            self.hasclaim(state)
+                            self.hasclaim<F>(state)
                             gas = self.gas_remaining
                             if !self.ok() { break }
                         } else {
@@ -1407,6 +1426,7 @@ impl Vm {
             Fork::HegotaDevnet0 => self.run_root<HegotaDevnet0>(program, calldata, call, block, mut state, mut tracer, creates: false),
             Fork::BogotaEip8298 => self.run_root<BogotaEip8298>(program, calldata, call, block, mut state, mut tracer, creates: false),
             Fork::BogotaProvisional => self.run_root<BogotaProvisional>(program, calldata, call, block, mut state, mut tracer, creates: false),
+            Fork::Pr12930 => self.run_root<Pr12930>(program, calldata, call, block, mut state, mut tracer, creates: false),
         }
     }
 

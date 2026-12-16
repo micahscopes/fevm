@@ -267,6 +267,11 @@ impl Config {
             Fork::HegotaDevnet0 => Self::hegota_devnet_0(),
             Fork::BogotaEip8298 => Self::bogota_eip8298(),
             Fork::BogotaProvisional => Self::bogota_provisional(),
+            Fork::Pr12930 => {
+                var config = Self::hegota_devnet_0()
+                config.fork = fork
+                config
+            },
         }
     }
 }

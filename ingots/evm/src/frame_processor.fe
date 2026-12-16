@@ -27,14 +27,15 @@ use ingot::frame::{
     MAX_FRAMES,
     MAX_NONCE_SEQ,
     NONCE_MANAGER,
-    PROOF_CLAIM_LEN,
-    SECP256K1_VERIFIER,
+    claim_word,
+    proof_claim_layout,
     SET_DELEGATE_DATA_LENGTH,
     SET_DELEGATE_SELECTOR,
     frame_disbursement,
     frame_fees,
-    is_protocol_verifier,
+    is_protocol_verifier_for,
     nonce_slot,
+    prove_variable_protocol_verifier,
     prove_with_protocol_verifiers,
     settle_frame_gas,
     validate_frame_tx,
@@ -184,44 +185,42 @@ fn prove_claim<F: Rules, S: StateSource, T: Tracer>(
     gas_price: u256,
     _ tracer: mut T,
 ) -> Result<i32, bool> {
-    let warm_in_proof = is_precompile(target) || is_protocol_verifier(target)
+    let protocol = is_protocol_verifier_for<F>(target)
+    let warm_in_proof = is_precompile(target) || protocol
     let access = account_access<F>(warm: warm_in_proof)
     if budget < access { return Result::Ok(false) }
     let gas = budget - access
-    let (key, message, proof_buf) = match tx.frame_context() {
-        Option::Some(ref ctx) => {
-            let frame = ref ctx.tx.frames[index]
-            let (k, m) = frame.resolve_claim(sig_hash: ctx.sig_hash)
-            let len = frame.data.len()
-            let proof_len = if len >= PROOF_CLAIM_LEN { len - PROOF_CLAIM_LEN } else { 0 }
-            let Option::Some(buf) = MemBuffer::try_from_span(frame.data.slice(offset: PROOF_CLAIM_LEN, len: proof_len)) else {
-                return Result::Err(ERR_HOST_ALLOCATION)
-            }
-            (k, m, buf)
-        },
-        Option::None => return Result::Ok(false),
+    if !protocol {
+        let read_status = tx.record_read(target)
+        if read_status != OK { return Result::Err(read_status) }
+        if is_precompile(target) { return Result::Ok(false) }
+        let loaded = tx.load_account(target)
+        if loaded != OK { return Result::Err(loaded) }
+        if !tx.has_code(target) { return Result::Ok(false) }
+        let code_loaded = tx.load_code(target)
+        if code_loaded != OK { return Result::Err(code_loaded) }
+        if tx.execution_delegate<F>(target).is_some() { return Result::Ok(false) }
     }
-    if is_protocol_verifier(target) {
+    let Option::Some(ref ctx) = tx.frame_context() else { return Result::Ok(false) }
+    let data = ctx.tx.frames[index].data.span()
+    let Option::Some(layout) = proof_claim_layout<F>(data) else { return Result::Ok(false) }
+    let substitute = layout.uses_sig_hash(data)
+    if protocol {
+        if layout.message_len() != 32 { return Result::Ok(false) }
+        let message = if substitute { ctx.sig_hash } else { claim_word(data, layout.message_start) }
+        let proof = data.slice(offset: layout.end, len: data.len() - layout.end)
+        if F::VARIABLE_CLAIMS {
+            let key = data.slice(offset: layout.key_start, len: layout.key_len())
+            return Result::Ok(prove_variable_protocol_verifier(address: target, key, message, proof, gas))
+        }
+        let key = claim_word(data, layout.key_start)
         return Result::Ok(prove_with_protocol_verifiers<F>(verifiers: tx.proof_verifiers(), address: target, key, message,
-                                                           proof: proof_buf.span(), gas))
+                                                           proof, gas))
     }
-    let read_status = tx.record_read(target)
-    if read_status != OK { return Result::Err(read_status) }
-    if is_precompile(target) { return Result::Ok(false) }
-    let loaded = tx.load_account(target)
-    if loaded != OK { return Result::Err(loaded) }
-    if !tx.has_code(target) { return Result::Ok(false) }
-    let code_loaded = tx.load_code(target)
-    if code_loaded != OK { return Result::Err(code_loaded) }
-    if tx.execution_delegate<F>(target).is_some() { return Result::Ok(false) }
-    // Contract verifier input: key (32) || resolved_message (32) || proof.
-    var input_buf = MemBuffer::empty()
-    if !input_buf.try_resize(PROOF_CLAIM_LEN + proof_buf.len()) { return Result::Err(ERR_HOST_ALLOCATION) }
-    input_buf.write_word(offset: 0, value: key)
-    input_buf.write_word(offset: 32, value: message)
-    if proof_buf.len() != 0 {
-        input_buf.slice(offset: PROOF_CLAIM_LEN, len: proof_buf.len()).copy_from(proof_buf.span())
+    let Option::Some(var input_buf) = MemBuffer::try_from_span(data) else {
+        return Result::Err(ERR_HOST_ALLOCATION)
     }
+    if substitute { input_buf.write_word(offset: layout.message_start, value: ctx.sig_hash) }
     let calldata = InputData::new(input_buf, status: OK)
     let checkpoint = tx.checkpoint(is_static: true)
     let call = CallEnv {
@@ -265,7 +264,7 @@ fn run_default_verify<F: Rules, S: StateSource>(
         return Result::Ok(failed_frame_receipt(access))
     }
     let claimed = match tx.frame_context() {
-        Option::Some(ref ctx) => ctx.has_claim(verifier: SECP256K1_VERIFIER, key: target, message: sig_hash),
+        Option::Some(ref ctx) => ctx.has_secp256k1_claim<F>(key: target, message: sig_hash),
         Option::None => false,
     }
     if !claimed {
@@ -346,7 +345,7 @@ fn run_default_set_delegate<F: Rules, S: StateSource>(
     }
     // Step 2: transaction must prove (SECP256K1_VERIFIER, tx.sender, sig_hash); otherwise revert.
     let claimed = match tx.frame_context() {
-        Option::Some(ref ctx) => ctx.has_claim(verifier: SECP256K1_VERIFIER, key: tx_sender, message: sig_hash),
+        Option::Some(ref ctx) => ctx.has_secp256k1_claim<F>(key: tx_sender, message: sig_hash),
         Option::None => false,
     }
     if !claimed {
@@ -434,7 +433,7 @@ pub(ingot) fn execute_frame<F: Rules, S: StateSource, T: Tracer>(
     let target_loaded = tx.load_account(target)
     if target_loaded != OK { return Result::Err(target_loaded) }
     // Default VERIFY code when target has no code (and is neither precompile nor protocol verifier).
-    if mode == FRAME_MODE_VERIFY && !is_precompile(target) && !is_protocol_verifier(target)
+    if mode == FRAME_MODE_VERIFY && !is_precompile(target) && !is_protocol_verifier_for<F>(target)
         && !tx.has_code(target)
     {
         return run_default_verify<F>(
@@ -471,7 +470,7 @@ pub(ingot) fn execute_frame<F: Rules, S: StateSource, T: Tracer>(
         return Result::Ok(failed_frame_receipt(budget))
     }
     // Entry charge 2: EIP-7702 delegation resolution (ignored at protocol verifiers).
-    let delegate = if is_protocol_verifier(target) {
+    let delegate = if is_protocol_verifier_for<F>(target) {
         Option::None
     } else {
         let code_loaded = tx.load_code(target)
@@ -502,7 +501,7 @@ pub(ingot) fn execute_frame<F: Rules, S: StateSource, T: Tracer>(
         return Result::Err(moved)
     }
     // Direct call to a protocol verifier halts exceptionally.
-    if delegate.is_none() && is_protocol_verifier(target) {
+    if delegate.is_none() && is_protocol_verifier_for<F>(target) {
         tx.revert(cp)
         return Result::Ok(failed_frame_receipt(budget))
     }
@@ -535,7 +534,7 @@ pub(ingot) fn execute_frame<F: Rules, S: StateSource, T: Tracer>(
         )
     }
     let runs_code = match delegate {
-        Option::Some(del) => !is_precompile(del) && !is_protocol_verifier(del) && tx.has_code(del),
+        Option::Some(del) => !is_precompile(del) && !is_protocol_verifier_for<F>(del) && tx.has_code(del),
         Option::None => tx.has_code(target),
     }
     if !runs_code {

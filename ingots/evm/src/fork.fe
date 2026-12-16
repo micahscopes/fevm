@@ -20,6 +20,8 @@ pub enum Fork {
     // Provisional proposals after Hegota (EIP-7906, EIP-8250, EIP-4758,
     // EIP-8253, EIP-8272), building on `HegotaDevnet0`.
     BogotaProvisional,
+    // EIPs PR #12930 over the Hegota devnet execution rules.
+    Pr12930,
 }
 
 impl Copy for Fork {}
@@ -30,6 +32,7 @@ const FORK_AMSTERDAM: u8 = 1
 const FORK_HEGOTA_DEVNET_0: u8 = 2
 const FORK_BOGOTA_EIP8298: u8 = 3
 const FORK_BOGOTA_PROVISIONAL: u8 = 4
+const FORK_PR_12930: u8 = 16
 
 impl Fork {
     /// The selector stored in session requests and native test cases.
@@ -40,6 +43,7 @@ impl Fork {
             Fork::HegotaDevnet0 => FORK_HEGOTA_DEVNET_0,
             Fork::BogotaEip8298 => FORK_BOGOTA_EIP8298,
             Fork::BogotaProvisional => FORK_BOGOTA_PROVISIONAL,
+            Fork::Pr12930 => FORK_PR_12930,
         }
     }
 
@@ -51,6 +55,7 @@ impl Fork {
             FORK_HEGOTA_DEVNET_0 => Option::Some(Fork::HegotaDevnet0),
             FORK_BOGOTA_EIP8298 => Option::Some(Fork::BogotaEip8298),
             FORK_BOGOTA_PROVISIONAL => Option::Some(Fork::BogotaProvisional),
+            FORK_PR_12930 => Option::Some(Fork::Pr12930),
             _ => Option::None,
         }
     }
@@ -62,6 +67,7 @@ impl Fork {
             Fork::HegotaDevnet0 => HegotaDevnet0::EIP_IDS,
             Fork::BogotaEip8298 => BogotaEip8298::EIP_IDS,
             Fork::BogotaProvisional => BogotaProvisional::EIP_IDS,
+            Fork::Pr12930 => Pr12930::EIP_IDS,
         }
     }
 
@@ -74,6 +80,7 @@ impl Fork {
             Fork::HegotaDevnet0 => 2,
             Fork::BogotaEip8298 => 2,
             Fork::BogotaProvisional => 2,
+            Fork::Pr12930 => 2,
         }
     }
 
@@ -88,6 +95,7 @@ impl Fork {
             Fork::HegotaDevnet0 => proposal_settings<HegotaDevnet0>(),
             Fork::BogotaEip8298 => proposal_settings<BogotaEip8298>(),
             Fork::BogotaProvisional => proposal_settings<BogotaProvisional>(),
+            Fork::Pr12930 => proposal_settings<Pr12930>(),
         }
     }
 
@@ -177,6 +185,12 @@ pub trait Rules {
     // is empty unless KEYED_NONCES), opcodes 0xaa and 0xb0..0xb4, pure context, PROOF frames
     // and protocol verifiers.
     const FRAME_TX: bool = false
+    // EIPs PR #12930: length-prefixed proof claims and memory-form HASCLAIM.
+    const VARIABLE_CLAIMS: bool = false
+    const MODERN_FRAME_VERIFIERS: bool = false
+    const FRAME_DEPENDENCIES: u8 =
+        1 / (if (!Self::VARIABLE_CLAIMS || Self::MODERN_FRAME_VERIFIERS)
+            && (!Self::TX_ASSERTIONS || Self::FRAME_TX) { 1 } else { 0 })
     // EIP-8141: the length in bytes of a leanSPHINCS signature, which the verifier at 0x81a3
     // checks. The parameters of the scheme are not final.
     const LEANSPHINCS_SIGNATURE_LENGTH: usize = 0
@@ -223,8 +237,11 @@ pub trait Rules {
 /// The contribution of one proposal revision. Zero values leave a scalar
 /// unchanged. Each revision of an EIP uses the same EIP number.
 pub trait Proposal {
+    // Identifier for an EIP or an explicitly selected EIPs pull request.
     const EIP: u16
     const FRAME_TX: bool = false
+    const VARIABLE_CLAIMS: bool = false
+    const MODERN_FRAME_VERIFIERS: bool = false
     const LEANSPHINCS_SIGNATURE_LENGTH: usize = 0
     const LEANSPHINCS_VERIFICATION_GAS: u64 = 0
     const SETCODEFROM: bool = false
@@ -307,6 +324,8 @@ impl<P: Proposal, R: Rules> Rules for With<P, R> {
     const FORK: Fork = R::FORK
 
     const FRAME_TX: bool = P::FRAME_TX || R::FRAME_TX
+    const VARIABLE_CLAIMS: bool = P::VARIABLE_CLAIMS || R::VARIABLE_CLAIMS
+    const MODERN_FRAME_VERIFIERS: bool = P::MODERN_FRAME_VERIFIERS || R::MODERN_FRAME_VERIFIERS
     // The merged value is zero or equal to one of the inputs, so it fits their type.
     const LEANSPHINCS_SIGNATURE_LENGTH: usize =
         merge_value(P::LEANSPHINCS_SIGNATURE_LENGTH as u256, R::LEANSPHINCS_SIGNATURE_LENGTH as u256).downcast_truncate()
@@ -343,6 +362,7 @@ impl<P: Proposal, R: Rules> Rules for With<P, R> {
 #[inline(always)]
 pub(ingot) fn validate_proposals<R: Rules>() {
     core::assert(R::NO_OPCODE_CONFLICT == 1)
+    let _ = R::FRAME_DEPENDENCIES
     let _ = R::TRANSACTION_TYPES
     let _ = R::REQUEST_TYPES
     let _ = R::ADDRESSES
@@ -366,6 +386,20 @@ impl Proposal for Eip8141At4ac9c0fd {
     const TRANSACTION_TYPES: u256 = 1 << (FRAME_TX_TYPE as u256)
     const ADDRESSES: ClaimSet =
         address_claims([SECP256K1_VERIFIER, P256_VERIFIER, LEANSPHINCS_VERIFIER, EXPIRY_VERIFIER])
+}
+
+/// EIP-8141 at 2a8d5a46. The fixed claim carries a hashed public key;
+/// #12930 makes the public key itself part of the claim.
+pub struct Eip8141At2a8d5a46 {}
+impl Proposal for Eip8141At2a8d5a46 {
+    const EIP: u16 = 8141
+    const FRAME_TX: bool = true
+    const MODERN_FRAME_VERIFIERS: bool = true
+    const LEANSPHINCS_SIGNATURE_LENGTH: usize = 5646
+    const LEANSPHINCS_VERIFICATION_GAS: u64 = 21200
+    const OPCODES: u256 = Eip8141At4ac9c0fd::OPCODES
+    const TRANSACTION_TYPES: u256 = Eip8141At4ac9c0fd::TRANSACTION_TYPES
+    const ADDRESSES: ClaimSet = address_claims([SECP256K1_VERIFIER, LEANSPHINCS_VERIFIER, EXPIRY_VERIFIER])
 }
 
 /// EIP-7851 at 3e077bf4, Parameters and SETSELFDELEGATE.
@@ -449,12 +483,27 @@ impl Proposal for Eip8272At5e32ce9a {
     const ADDRESSES: ClaimSet = address_claims([RECENT_ROOT_ADDRESS])
 }
 
+/// EIPs PR #12930 at f052d78b, variable-length claims.
+pub struct Pr12930AtF052d78b {}
+impl Proposal for Pr12930AtF052d78b {
+    const EIP: u16 = 12930
+    const VARIABLE_CLAIMS: bool = true
+}
+
 /// The execution scope of hegota-devnet-0, in devnet table order.
 pub type HegotaDevnet0 =
     With<Eip8141At4ac9c0fd,
     With<Eip7851At3e077bf4,
     With<Eip8151At78597b80,
     With<Eip8483At05c188b0, AmsterdamAt<{Fork::HegotaDevnet0}>>>>>
+
+/// An explicitly selected variable-claim revision of the Hegota rules.
+pub type Pr12930 =
+    With<Pr12930AtF052d78b,
+    With<Eip8141At2a8d5a46,
+    With<Eip7851At3e077bf4,
+    With<Eip8151At78597b80,
+    With<Eip8483At05c188b0, AmsterdamAt<{Fork::Pr12930}>>>>>>
 
 /// The draft execution scope using EIP-8298 in place of EIP-7851.
 pub type BogotaEip8298 =

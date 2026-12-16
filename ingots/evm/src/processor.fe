@@ -4,7 +4,7 @@ use ingot::address::{create_address, rlp_integer_len, update_rlp_integer}
 use ingot::constants::MAX_U256
 use ingot::gas::{ACCOUNT_WRITE, AUTH_BASE, NEW_ACCOUNT, STORAGE_SET, StateGas, TX_MAX_TOTAL_GAS, account_access}
 use ingot::fork::Rules
-use ingot::frame::{FRAME_TX_TYPE, FrameReceipt, FrameTx, is_protocol_verifier}
+use ingot::frame::{FRAME_TX_TYPE, FrameReceipt, FrameTx, is_protocol_verifier_for}
 use ingot::frame_processor::{FrameInclusionError, apply_frame, check_frame_inclusion}
 use ingot::logs::LogBuffer
 use ingot::source::StateSource
@@ -572,7 +572,7 @@ fn prepare_message<F: Rules, S: StateSource>(_ tx: mut Transaction<S>, _ request
         let creates_account = if env.creates { tx.deployable(target) } else { env.value != 0 }
         if creates_account && tx.is_empty(target) && !state_gas.charge(mut gas, NEW_ACCOUNT) {
             status = ERR_OUT_OF_GAS
-        } else if !env.creates && !(F::FRAME_TX && is_protocol_verifier(target)) {
+        } else if !env.creates && !(F::FRAME_TX && is_protocol_verifier_for<F>(target)) {
             status = tx.load_code(target)
             if status == OK && let Option::Some(delegate) = tx.execution_delegate<F>(target) {
                 status = if spend(mut gas, account_access<F>(warm: tx.account_is_warm(delegate))) {
@@ -634,7 +634,7 @@ fn execute_message<F: Rules, S: StateSource, T: Tracer>(_ tx: mut Transaction<S>
     }
     // EIP-8141: a direct message call to a protocol verifier halts exceptionally,
     // ignoring any code or delegation indicator stored at that address.
-    if F::FRAME_TX && is_protocol_verifier(target) {
+    if F::FRAME_TX && is_protocol_verifier_for<F>(target) {
         tx.revert(checkpoint)
         var result = status_result(ERR_PROTOCOL_VERIFIER_CALL)
         without_code<F>(state_gas, mut result)
@@ -663,7 +663,7 @@ fn execute_message<F: Rules, S: StateSource, T: Tracer>(_ tx: mut Transaction<S>
         }
         // A precompile or protocol verifier delegate runs nothing.
         runs_code = !is_precompile(address)
-            && !(F::FRAME_TX && is_protocol_verifier(address))
+            && !(F::FRAME_TX && is_protocol_verifier_for<F>(address))
             && tx.has_code(address)
     }
     // Without code the message stops at once with its gas, as a call from code does.
