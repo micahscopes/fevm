@@ -85,3 +85,41 @@ pub fn run(_ dir: MemSpan) -> Result<MemBuffer, ()> uses (fs: Fs, out: mut Stdou
     println!(dir, ": ", count[0], " verified, ", count[1], " invalid signatures, ", count[2], " malformed inputs")
     Result::Ok(())
 }
+
+// ethereum/lean-sphincs 27c690a. The generator emits four ABI words on
+// one line and the signature literal on the next. Check the source hash
+// before slicing, so changes in the generated layout cannot go unnoticed.
+pub fn run_160(_ file: MemSpan) -> Result<MemBuffer, ()> uses (fs: Fs, out: mut Stdout) {
+    let source = named(file, fs.read(file))?
+    var digest = Sha256::new()
+    digest.update(source.span(), offset: 0, len: source.len())
+    if digest.finish_word() != 0xb2164bb9356582df576a12c7a04f98b29e17da8577120bf967eeec28b377abc5 {
+        return Result::Err(format!(file, ": unexpected leanSPHINCS verifier corpus"))
+    }
+    var words = MemBuffer::new(0)
+    var expected = false
+    var passed: usize = 0
+    var rejected: usize = 0
+    for ref line in source.span().lines() {
+        if line.starts_with("        check(") || line.starts_with("        refused(abi.encodeCall(v.verify, (0x") {
+            expected = line.starts_with("        check(")
+            words = MemBuffer::from_span(line.slice(offset: line.len() - 271, len: 271))
+        } else if line.starts_with("            hex\"") {
+            // Two 20-byte key halves and a 32 + 8 byte message, left aligned.
+            var key = hex_bytes(words.span().slice(offset: 2, len: 40))?
+            key.extend_from(hex_bytes(words.span().slice(offset: 70, len: 40))?.span())
+            var message = hex_bytes(words.span().slice(offset: 138, len: 64))?
+            message.extend_from(hex_bytes(words.span().slice(offset: 206, len: 16))?.span())
+            let sig = hex_bytes(line.slice(offset: 16, len: 13544))?
+            if leansphincs_compact::verify_160(public_key: key.span(), message: message.span(), signature: sig.span()) != expected {
+                return Result::Err(format!(file, ": unexpected result at vector ", passed + rejected))
+            }
+            if expected { passed += 1 } else { rejected += 1 }
+        }
+    }
+    if passed != 10 || rejected != 27 {
+        return Result::Err(format!(file, ": incomplete verifier corpus"))
+    }
+    println!(file, ": ", passed, " verified, ", rejected, " invalid signatures")
+    Result::Ok(())
+}

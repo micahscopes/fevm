@@ -22,18 +22,15 @@ const STDERR_TAIL: usize = 2000
 
 // The outcomes, as indexes into a count of each.
 pub const PASSED: usize = 0
-const SIGNATURE: usize = 1
-pub const FAILED: usize = 2
-pub const HOST_ERROR: usize = 3
-const CRASH: usize = 4
-const TIMEOUT: usize = 5
-const OUTCOMES: usize = 6
+pub const FAILED: usize = 1
+pub const HOST_ERROR: usize = 2
+const CRASH: usize = 3
+const TIMEOUT: usize = 4
+const OUTCOMES: usize = 5
 
 fn outcome_name(_ outcome: usize) -> DynString {
     if outcome == PASSED {
         "passed"
-    } else if outcome == SIGNATURE {
-        "signature"
     } else if outcome == FAILED {
         "failed"
     } else if outcome == HOST_ERROR {
@@ -631,15 +628,6 @@ impl Expect {
         )
     }
 
-    // FeVM takes a transaction's recovered sender; rejecting a malformed
-    // signature belongs to the host that decodes the signed transaction.
-    fn malformed_signature(self) -> bool {
-        let signature: DynString = "TransactionException.INVALID_SIGNATURE_VRS"
-        match self.exception {
-            Option::Some(ref exception) => exception.span().index_of(signature).is_some(),
-            Option::None => false,
-        }
-    }
 }
 
 // A case's outcome and the problems found.
@@ -908,9 +896,9 @@ struct Running { line: usize, case: Case, expect: Expected, started: Instant }
 // The outcomes counted overall, by network and by group, and what the
 // stateless runs and the runs over a store counted.
 struct Tally {
-    totals: [u64; 6],
-    networks: HashMap<MemBuffer, [u64; 6]>,
-    groups: HashMap<MemBuffer, [u64; 6]>,
+    totals: [u64; OUTCOMES],
+    networks: HashMap<MemBuffer, [u64; OUTCOMES]>,
+    groups: HashMap<MemBuffer, [u64; OUTCOMES]>,
     stateless: blocks::Stateless,
     paths: blocks::Paths,
 }
@@ -918,15 +906,15 @@ struct Tally {
 impl Tally {
     fn count(mut self, _ file: MemSpan, _ network: MemSpan, _ outcome: usize) {
         self.totals[outcome] += 1
-        let counts = mut self.networks.get_or_insert(MemBuffer::from_span(network), [0; 6])
+        let counts = mut self.networks.get_or_insert(MemBuffer::from_span(network), [0; OUTCOMES])
         counts[outcome] += 1
-        let group = mut self.groups.get_or_insert(group_of(file), [0; 6])
+        let group = mut self.groups.get_or_insert(group_of(file), [0; OUTCOMES])
         group[outcome] += 1
     }
 }
 
 // The counts of each key, in the keys' order.
-fn sorted_counts(_ counts: HashMap<MemBuffer, [u64; 6]>) -> Value {
+fn sorted_counts(_ counts: HashMap<MemBuffer, [u64; OUTCOMES]>) -> Value {
     var names: MemVec<MemBuffer> = MemVec::new()
     for ref name in counts.keys() {
         names.push(MemBuffer::from_span(name.span()))
@@ -940,7 +928,7 @@ fn sorted_counts(_ counts: HashMap<MemBuffer, [u64; 6]>) -> Value {
 }
 
 // The nonzero counts, by outcome name.
-fn counts_value(_ counts: [u64; 6]) -> Value {
+fn counts_value(_ counts: [u64; OUTCOMES]) -> Value {
     var value = Value::object()
     for outcome in 0..OUTCOMES {
         if counts[outcome] != 0 {
@@ -1062,7 +1050,7 @@ uses (fs: mut Fs, proc: mut Spawn, clock: Clock, out: mut Stdout)
     let started = clock.instant()
     var lines: MemVec<MemBuffer> = MemVec::new()
     var tally = Tally {
-        totals: [0; 6], networks: HashMap::new(), groups: HashMap::new(), stateless: blocks::Stateless::new(),
+        totals: [0; OUTCOMES], networks: HashMap::new(), groups: HashMap::new(), stateless: blocks::Stateless::new(),
         paths: blocks::Paths::new(),
     }
     var children: MemVec<Child> = MemVec::new()
@@ -1126,13 +1114,12 @@ uses (fs: mut Fs, proc: mut Spawn, clock: Clock, out: mut Stdout)
                 let entry = ref member.value["post"].members()[fork].value[case.index]
                 case.indexes = Option::Some(Indexes::of(entry))
                 let expect = named(what, Expect::of(entry))?
-                if expect.malformed_signature() {
-                    tally.count(case.file.span(), case.network.span(), SIGNATURE)
-                    lines.push(case.row(Verdict::new(SIGNATURE), took: Duration::from_nanos(0)))
-                    continue
-                }
                 let rules = blocks::fixture_rules(case.network.span(), options.hegota_v010).unwrap()
-                let raw = if member.value["transaction"].has("frames") {
+                // Explicitly signed fixtures cannot be reconstructed from the sender.
+                // Select the wire input independently of the expected exception.
+                let tx = ref member.value["transaction"]
+                let raw = if tx.has("frames") || !tx.has("secretKey") {
+                    if !entry.has("txbytes") { return Result::Err(format!(what, ": missing signed transaction bytes")) }
                     Option::Some(named(what, hex_bytes(entry["txbytes"].text()))?)
                 } else { Option::None }
                 (Expected::Post(expect), named(what, encode_state(
@@ -1196,7 +1183,7 @@ uses (fs: mut Fs, proc: mut Spawn, clock: Clock, out: mut Stdout)
     let results = format!(dir, "/results.json")
     named(results, fs.write(results, text.span()))?
     println!(report["by_network"])
-    let passing = tally.totals[PASSED] + tally.totals[SIGNATURE]
+    let passing = tally.totals[PASSED]
     let total: u64 = lines.len().downcast_truncate()
     if passing != total {
         return Result::Err(format!(total - passing, " of ", total, " cases did not pass"))
@@ -1327,8 +1314,11 @@ fn check_reports_drivers_that_fail() {
 }
 
 #[test]
-fn signature_cases_are_not_run() {
+fn signed_cases_require_the_correct_rejection() {
     let source: DynString = "{\"expectException\":\"TransactionException.INTRINSIC_GAS_TOO_LOW|TransactionException.INVALID_SIGNATURE_VRS\",\"state\":{},\"logs\":\"0x00\"}"
-    assert!(Expect::of(parse(source.span()).unwrap()).unwrap().malformed_signature())
-    assert!(!Expect::of(post_entry()).unwrap().malformed_signature())
+    let expect = Expect::of(parse(source.span()).unwrap()).unwrap()
+    let signature = output("{\"invalid\":\"undecodable.invalid_signature\",\"status\":\"undecodable\",\"host_failure\":false,\"gas_used\":0,\"logs_hash\":\"0x00\",\"accounts\":[],\"storage\":[]}", Status::Exited(0))
+    let malformed = output("{\"invalid\":\"undecodable.malformed\",\"status\":\"undecodable\",\"host_failure\":false,\"gas_used\":0,\"logs_hash\":\"0x00\",\"accounts\":[],\"storage\":[]}", Status::Exited(0))
+    assert!(check(expect, signature, timeout: 1, lazy: false).unwrap().outcome == PASSED)
+    assert!(check(expect, malformed, timeout: 1, lazy: false).unwrap().outcome == FAILED)
 }

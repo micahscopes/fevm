@@ -192,8 +192,8 @@ uses (fs: Fs, out: mut Stdout)
 }
 
 pub fn run() -> Result<MemBuffer, ()> uses (args: Args, fs: Fs, out: mut Stdout) {
-    if args.count() != 4 {
-        return Result::Err(format!("usage: fevm_tools frame-vectors <hash fixture directory> <leanSPHINCS verify directory>"))
+    if args.count() != 4 && args.count() != 5 {
+        return Result::Err(format!("usage: fevm_tools frame-vectors <hash fixture directory> <leanSPHINCS verify directory> [LeanSphincs.t.sol]"))
     }
     let dir = args.get(2)
     let eip8141 = format!(dir, "/eip8141_transaction_hash_vectors.json")
@@ -211,6 +211,7 @@ pub fn run() -> Result<MemBuffer, ()> uses (args: Args, fs: Fs, out: mut Stdout)
     let keyed = format!(dir, "/pr12845-eip8250.json")
     check_suite<Pr12845Keyed>(keyed.span(), SSZ_KEYED_SHA256, 7, 6)?
     ingot::sphincs_vectors::run(args.get(3).span())?
+    if args.count() == 5 { ingot::sphincs_vectors::run_160(args.get(4).span())? }
     let mixed = format!(dir, "/mixed-signatures.json")
     ingot::mixed_signatures::run(mixed.span())
 }

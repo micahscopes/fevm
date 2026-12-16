@@ -55,9 +55,6 @@ receipt where it has one (`tests@v21.0.2` on), and every account's balance,
 nonce, code and non-zero storage equals the fixture's post-state. Outcomes are:
 
 - `passed`
-- `signature`: the transaction's signature is malformed. FeVM takes a recovered
-  sender, so rejecting the signature is the host's part of decoding it; the
-  case is not run.
 - `failed`: a validity, logs or state mismatch, listed in `cases.jsonl`
 - `host_error`: FeVM stopped with a host status (allocation failure, balance
   overflow) instead of an EVM outcome
@@ -71,9 +68,11 @@ state-test clients, `BLOCKHASH(n)` for the previous 256 blocks is the Keccak-256
 hash of `n`'s decimal digits. The driver checks the post-state directly instead
 of recomputing the state root.
 
-All runnable cases of `tests@v21.0.2` pass: 14,640 Osaka and 16,883 Amsterdam;
-25 of each are `signature`. `results.json` counts outcomes by fork or network
-(`by_network`) and by fixture group.
+For frame transactions and cases without a `secretKey`, the driver decodes
+the fixture's signed `txbytes`. A decoder rejection must match a listed
+exception and preserve the expected state and logs. The driver reports
+allocation failures separately. `results.json` counts outcomes by fork or
+network (`by_network`) and by fixture group.
 
 The driver prints one JSON object: `invalid` (null, or the validity code's
 name), `status` (the status name), `host_failure`, `gas_used`, `logs_hash`
@@ -373,7 +372,10 @@ curl --fail --silent --show-error --location \
 curl --fail --silent --show-error --location \
   https://raw.githubusercontent.com/ethereum/EIPs/ee55b43689c992616afdf5c4f83bf369ebd63d88/assets/eip-8141/mixed-signatures.json \
   -o "$vectors/mixed-signatures.json"
-native/out/tools/fevm_tools frame-vectors "$vectors" "$vectors/tests/cryptography/leansphincs/verify"
+curl --fail --silent --show-error --location \
+  https://raw.githubusercontent.com/ethereum/lean-sphincs/27c690a43fef4df2077002ab50bbbd0fd5c79f49/evm/test/LeanSphincs.t.sol \
+  -o "$vectors/LeanSphincs.t.sol"
+native/out/tools/fevm_tools frame-vectors "$vectors" "$vectors/tests/cryptography/leansphincs/verify" "$vectors/LeanSphincs.t.sol"
 ```
 
 The runner verifies each file's SHA-256, then compares transaction encoding,
@@ -392,6 +394,11 @@ The same command runs the 22 EthLib leanSPHINCS verification fixtures against
 the 36-byte verifier used by the PR #12930 profile. It checks the digest of
 the corpus in path order and reports valid signatures, invalid signatures
 with well-formed inputs, and malformed inputs separately.
+The optional final argument supplies the generated Solidity tests for the
+40-byte verifier. The runner checks the source digest and extracts the
+10 valid and 27 invalid signatures for native verification. This covers
+the named signature inputs. The Solidity loops that mutate calldata and
+the digit sum test are outside this replay.
 
 The mixed-signatures case checks both signing hashes and the expected claim
 bytes, then runs the signed transaction with the compiled
