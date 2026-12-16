@@ -248,3 +248,42 @@ fn traces_steps_and_calls() {
     assert_eq!(trace.calls[1].data, word(1));
     assert_eq!(trace.calls[1].steps as usize, trace.steps.len());
 }
+
+#[test]
+fn compiled_code_adoption() {
+    let programs = include_str!("../../conformance/adoption/runtime.txt");
+    assert_eq!(programs.lines().count(), 4);
+    for program in programs.lines() {
+        let mut session = session();
+        session
+            .configure(&Config {
+                fork: fevm_client::Fork::BogotaEip8298,
+                ..Config::amsterdam()
+            })
+            .unwrap();
+        let target = Address::from(0x4000);
+        let source = Address::from(0x1234);
+        let runtime: Vec<_> = program
+            .as_bytes()
+            .chunks_exact(2)
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect();
+        session.set_code(target, &runtime).unwrap();
+        let run = [0xc0, 0x40, 0x62, 0x26];
+        let missing = session.transact(&tx(Some(target), 0, &run)).unwrap();
+        assert!(missing.succeeded(), "{missing:?}");
+        assert_eq!(missing.output, word(0));
+        assert_eq!(session.account(target).unwrap().code, runtime);
+        session.set_code(source, &COUNTER).unwrap();
+        let adopted = session.transact(&tx(Some(target), 1, &run)).unwrap();
+        assert!(adopted.succeeded(), "{adopted:?}");
+        assert_eq!(adopted.output, word(1));
+        assert_eq!(session.account(target).unwrap().code, COUNTER);
+        let next = session.transact(&tx(Some(target), 2, &[])).unwrap();
+        assert_eq!(next.output, word(1));
+        assert_eq!(
+            session.storage(target, U256::default()).unwrap(),
+            U256::from(1u64)
+        );
+    }
+}

@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Run at the FEVM repository root. Each compiler uses the same opcode selection.
+set -euo pipefail
+: "${CLASSIC:?path to experimental solc}" "${CORE:?Core Solidity checkout}"
+: "${FE:?Fe checkout}" "${SONATINA:?Sonatina checkout}" "${FEVM_BIN:?fevm executable}"
+out=${1:?output directory}
+mkdir -p "$out"
+src=$PWD/native/conformance/adoption
+target=bogota-7851+8298
+"$CLASSIC" --experimental --evm-version "$target" --optimize --no-cbor-metadata \
+    --bin-runtime "$src/classic/Adopt.sol" > "$out/classic.log"
+"$CORE/target/debug/solcore" --std-root "$CORE/std" --evm-version "$target" \
+    --emit-sonatina="$out/core.sntn" "$src/core/Adopt.sol"
+"$SONATINA/target/debug/sonatina" build -O 2 "$out/core.sntn"
+"$FE/target/debug/fe" build --evm-version "$target" --emit runtime-bytecode \
+    --out-dir "$out" "$FE/crates/fe/tests/fixtures/cli_output/frame_tx/eip_gates/setcodefrom.fe"
+if [[ ! -L "$out/adopt.sntn" ]]; then
+    ln -s "$src/adopt.sntn" "$out/adopt.sntn"
+fi
+[[ "$src/adopt.sntn" -ef "$out/adopt.sntn" ]]
+"$SONATINA/target/debug/sonatina" build -O 2 "$out/adopt.sntn"
+hex_bytes() {
+    od -An -v -tx1 "$1" | tr -d ' \n'
+}
+# Core emits deployment bytecode. Execute the constructor to get its runtime.
+{
+    tail -n 1 "$out/classic.log"
+    "$FEVM_BIN" "0x$(hex_bytes "$out/core.evm.bin")" | sed 's/^0x//'
+    tr -d '\n' < "$out/Probe.runtime.bin"
+    echo
+    hex_bytes "$out/adopt.evm.bin"
+    echo
+} > "$out/runtime.txt"
+diff -u "$src/runtime.txt" "$out/runtime.txt"

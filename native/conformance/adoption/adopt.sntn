@@ -1,0 +1,14 @@
+target = "evm-ethereum-bogota-7851+8298"
+
+func public %adopt() {
+    block0:
+        v0.i256 = evm_set_code_from 4660.i256;
+        evm_mstore 0.i256 v0;
+        evm_return 0.i256 32.i256;
+}
+
+object @Adopt {
+    section runtime {
+        entry %adopt;
+    }
+}

@@ -446,6 +446,30 @@ the constructor copies 95 bytes starting at byte 55 and returns them.
 Use the returned runtime for the fixture. Recheck the constructor when
 changing compiler revisions.
 
+## Code adoption across compilers
+
+The local EIP-8298 check calls four contracts that adopt code from address
+`0x1234`. The first call must return zero because the source is missing.
+After a counter is installed at the source, the call must return one.
+The next call must increment storage at the adopting account.
+
+The four lines of `adoption/runtime.txt` are Classic Solidity, Core Solidity,
+Fe and Sonatina runtime bytecode in that order. Core Solidity emits deployment
+code, so the check runs the constructor to obtain its runtime. The Fe input
+is the compiler's `setcodefrom.fe` fixture. All four builds select
+`bogota-7851+8298`. These are local tests of the
+[draft](https://github.com/ethereum/EIPs/blob/43032fdb1a08b3b2dadafeb96402a3ff0b879d39/EIPS/eip-8298.md).
+
+From the repository root, set `FEVM_BIN` to the absolute path of the native
+executable. The session test uses the checked-in bytecode. To check the
+compiler outputs as well, point `CLASSIC` at the experimental solc binary
+and `CORE`, `FE` and `SONATINA` at checkouts with debug builds.
+
+```sh
+native/conformance/adoption/check native/out/adoption
+cargo test --manifest-path native/client/Cargo.toml --test session compiled_code_adoption
+```
+
 ## Raw transaction vectors
 
 The EthLib copy of the execution-specs transaction tests contains vectors
