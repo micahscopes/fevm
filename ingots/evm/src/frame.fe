@@ -46,6 +46,19 @@ pub const P256_PROOF_LEN: usize = 128
 // EIP-8141 at 3e077bf4, Default code set-delegate operation: keccak256("setDelegate(address)")[0..4] || delegate.
 pub const SET_DELEGATE_SELECTOR: [u8; 4] = [0xca, 0x5e, 0xb5, 0xe1]
 pub const SET_DELEGATE_DATA_LENGTH: usize = 24
+// EIP-8141 at 70b153fe, keyed accounts, default code selectors and elided flag.
+pub const DEFAULT_ACCOUNT: u256 = 0x8141
+pub const SET_DELEGATE_SELECTOR_V2: u8 = 0x00
+pub const SET_DELEGATE_DATA_LENGTH_V2: usize = 21
+pub const SET_KEY_SELECTOR: u8 = 0x01
+pub const SET_KEY_MIN_LEN: usize = 53
+pub const SET_KEY_MAX_LEN: usize = 85
+pub const KEY_SLOT: u256 = 0x4cf110af0614b7abfdf5bfd60516d2af6541bc1d8bea938b4179b8d8c495c500
+pub const VOUCH_SELECTOR: u8 = 0x02
+pub const VOUCH_DATA_LENGTH: usize = 65
+// EIP-8565 at 70b153fe: VOUCH opcode (tentative 0xa5) gas cost.
+pub const VOUCH_GAS: u64 = 100
+pub const FLAG_ELIDED_PROOF: u8 = 0x40
 
 // EIP-8250 keyed nonce constants (`FrameTransactions/Types.lean:59-68`, `FrameGas.lean:42`).
 pub const NONCE_MANAGER: u256 = 0x8250968c12e01a19d6f667b9b2f3b3a4d0e51cb7
@@ -254,6 +267,7 @@ pub fn is_impure_opcode<F: Rules>(_ op: i32) -> bool {
             | 0x54 | 0x5c
             | 0xaa | 0xb0 | 0xb1 | 0xb2 | 0xb3 | 0xb4
             | 0xf1 | 0xf2 | 0xf4 => true,
+        0xa5 => F::VOUCH_OPCODE,
         0xa7 => F::SETCODEFROM || F::SETSELFDELEGATE,
         0xb6 | 0xb7 => F::TX_ASSERTIONS,
         _ => false,
@@ -304,7 +318,7 @@ impl ClaimLayout {
     pub fn message_len(self) -> usize { self.end - self.message_start }
     pub fn uses_sig_hash<F: Rules>(self, _ data: MemSpan) -> bool {
         let len = self.message_len()
-        if len != 32 && !(F::WIDE_SIGNING && len == 40) { return false }
+        if len != 32 && !((F::WIDE_SIGNING || F::SHAKE_SIGNING) && len == 40) { return false }
         for i in self.message_start..self.end {
             if data[i] != 0 { return false }
         }
@@ -610,7 +624,7 @@ impl FrameContext {
             TXPARAM_MAX_PRIORITY_FEE_PER_GAS => Option::Some(self.tx.max_priority_fee_per_gas),
             TXPARAM_MAX_FEE => Option::Some(self.tx.max_fee),
             TXPARAM_BLOB_COUNT => Option::Some(self.tx.blob_versioned_hashes.len() as u256),
-            TXPARAM_SIG_HASH => Option::Some(self.sig_hash),
+            TXPARAM_SIG_HASH => if F::DROP_TXPARAM_SIG_HASH { Option::None } else { Option::Some(self.sig_hash) },
             TXPARAM_FRAME_COUNT => Option::Some(self.tx.frames.len() as u256),
             TXPARAM_CURRENT_FRAME_INDEX => Option::Some(self.index as u256),
             TXPARAM_STATE_GAS_LEFT => Option::Some(pool as u256),
@@ -718,6 +732,48 @@ impl FrameContext {
                 }
             }
             if matches { return true }
+        }
+        false
+    }
+
+    // EIP-8141 at 70b153fe: `proves_key(tx, verifier, key)`.
+    // Checks whether any PROOF frame targeting `verifier` proves `key` with
+    // msg equal to either the 32-byte or 40-byte canonical signature hash.
+    pub(ingot) fn proves_key<F: Rules>(self, verifier: u256, key: MemSpan) -> bool {
+        let key_len = key.len()
+        if key_len < 32 || key_len > 64 { return false }
+        for i in 0..self.tx.frames.len() {
+            let frame = ref self.tx.frames[i]
+            if frame.mode != FRAME_MODE_PROOF { break }
+            if frame.resolve_target(sender: self.tx.sender) != verifier { continue }
+            let data = frame.data.span()
+            let Option::Some(layout) = proof_claim_layout<F>(data) else { continue }
+            if layout.key_len() != key_len { continue }
+            let msg_len = layout.message_len()
+            if msg_len != 32 && msg_len != 40 { continue }
+            var key_ok = true
+            for j in 0..key_len {
+                if data[layout.key_start + j] != key[j] {
+                    key_ok = false
+                    break
+                }
+            }
+            if !key_ok { continue }
+            let substitute = layout.uses_sig_hash<F>(data)
+            if substitute { return true }
+            var msg_ok = true
+            for j in 0..msg_len {
+                let expected: u8 = if j < 32 {
+                    (self.sig_hash >> ((31 - j) * 8) as u256).downcast_truncate()
+                } else {
+                    (self.sig_hash_tail >> ((39 - j) * 8).downcast_unchecked()).downcast_truncate()
+                }
+                if data[layout.message_start + j] != expected {
+                    msg_ok = false
+                    break
+                }
+            }
+            if msg_ok { return true }
         }
         false
     }
@@ -865,7 +921,8 @@ pub fn prove_variable_protocol_verifier(address: u256, key: MemSpan, message: u2
     if address == SECP256K1_VERIFIER {
         gas >= SECP256K1_VERIFIER_GAS && key.len() == 32 && verify_secp256k1(key: claim_word(key, 0), message, proof)
     } else if address == LEANSPHINCS_VERIFIER {
-        gas >= 21200 && leansphincs_compact::verify_padded_word(public_key: key, message, signature: proof)
+        gas >= 21200 && key.len() == leansphincs_compact::PK_LEN
+            && leansphincs_compact::verify_padded_word(public_key: key, message, signature: proof)
     } else {
         false
     }
@@ -881,11 +938,13 @@ pub fn prove_variable_protocol_verifier(address: u256, key: MemSpan, message: u2
 // (`encode_frame_tx_body`, `encode_frame` and the decoder in `decode_payload`), and no rule.
 
 pub const FRAME_TX_INTRINSIC_COST: u128 = 12000
+pub const FRAME_TX_INTRINSIC_COST_V2: u128 = 9000
 pub const FRAME_TX_PER_FRAME_COST: u128 = 475
 pub const FRAME_TRANSFER_COST: u128 = 6000
 // EIP-8141 at 4ac9c0fd, Gas Accounting: calldata tokens, frame floor and settlement refund.
 const STANDARD_TOKEN_COST: u128 = 4
 pub const FLOOR_GAS_PER_BYTE: u128 = 64
+pub const PROOF_FLOOR_GAS_PER_BYTE: u128 = 48
 pub const FRAME_CALLDATA_FLOOR_PER_BYTE: u128 = FLOOR_GAS_PER_BYTE
 const MAX_REFUND_QUOTIENT: u128 = 5
 // EIP-4844, Parameters: KZG versioned-hash prefix.
@@ -908,7 +967,15 @@ impl Copy for FrameDecodeError {}
 fn encode_frame<F: Rules>(_ rlp: mut Encoder, _ frame: TxFrame, elide_proof: bool) -> Option<()> {
     let item = rlp.begin()
     rlp.uint(frame.mode as u256)
-    rlp.uint(frame.flags as u256)
+    if elide_proof && frame.mode == FRAME_MODE_PROOF && F::ELIDED_PROOF_FLAG {
+        if frame.flags & FLAG_ELIDED_PROOF != 0 {
+            rlp.uint(frame.flags as u256)
+        } else {
+            rlp.uint((frame.flags | FLAG_ELIDED_PROOF) as u256)
+        }
+    } else {
+        rlp.uint(frame.flags as u256)
+    }
     match frame.target {
         Option::Some(addr) => rlp.fixed(address_word(addr), len: 20),
         Option::None => rlp.fixed(0, len: 0),
@@ -919,12 +986,29 @@ fn encode_frame<F: Rules>(_ rlp: mut Encoder, _ frame: TxFrame, elide_proof: boo
     rlp.end(limits)
     rlp.uint(frame.value)
     if elide_proof && frame.mode == FRAME_MODE_PROOF {
-        let claim_len = proof_start<F>(frame.data.span())?
-        let proof_len = frame.data.len() - claim_len
-        let elided = rlp.begin()
-        rlp.bytes(frame.data.slice(offset: 0, len: claim_len))
-        rlp.uint(proof_len as u256)
-        rlp.end(elided)
+        if F::ELIDED_PROOF_FLAG {
+            if frame.flags & FLAG_ELIDED_PROOF != 0 {
+                rlp.bytes(frame.data.span())
+            } else {
+                let claim_len = proof_start<F>(frame.data.span())?
+                let proof_len = frame.data.len() - claim_len
+                if proof_len as u256 > 0xffffffff { return Option::None }
+                var elided = MemBuffer::try_new(claim_len + 4)?
+                elided.slice(offset: 0, len: claim_len).copy_from(frame.data.slice(offset: 0, len: claim_len))
+                elided[claim_len] = ((proof_len >> 24) & 0xff).downcast_truncate()
+                elided[claim_len + 1] = ((proof_len >> 16) & 0xff).downcast_truncate()
+                elided[claim_len + 2] = ((proof_len >> 8) & 0xff).downcast_truncate()
+                elided[claim_len + 3] = (proof_len & 0xff).downcast_truncate()
+                rlp.bytes(elided.span())
+            }
+        } else {
+            let claim_len = proof_start<F>(frame.data.span())?
+            let proof_len = frame.data.len() - claim_len
+            let elided = rlp.begin()
+            rlp.bytes(frame.data.slice(offset: 0, len: claim_len))
+            rlp.uint(proof_len as u256)
+            rlp.end(elided)
+        }
     } else {
         rlp.bytes(frame.data.span())
     }
@@ -1009,6 +1093,7 @@ impl FrameTx {
                 let flags_word = frame_dec.u64()
                 if flags_word >= MAX_FRAME_FLAGS as u64 { reserved_flags = true }
                 let target = frame_dec.optional(20)
+                if F::NO_NULL_TARGET && target.is_none() { malformed_claim = true }
                 let limits = mut frame_dec.list()
                 let execution = limits.bounded_uint(max: 8)
                 let state = limits.bounded_uint(max: 8)
@@ -1090,8 +1175,8 @@ impl FrameTx {
         encode_frame_tx_body<F>(self, elide_proof: false)
     }
 
-    /// EIP-8141 canonical signature hash: `keccak256(0x06 || RLP(elided_tx))`, over the
-    /// payload with the fields of `F`.
+    /// EIP-8141 canonical signature hash: `keccak256(0x06 || RLP(elided_tx))` on legacy pins,
+    /// or `shake256(0x06 || RLP(elided_tx), 40)[:32]` on EIP-8141 at 70b153fe.
     pub fn sig_hash<F: Rules>(self) -> Option<u256> {
         let _ = F::FRAME_DEPENDENCIES
         if F::SSZ_FRAME_TX {
@@ -1099,14 +1184,35 @@ impl FrameTx {
             return frame_ssz::sig_hash(self)
         }
         let encoded = encode_frame_tx_body<F>(self, elide_proof: true)?
+        if F::SHAKE_SIGNING {
+            Option::Some(keccak_wide::shake256_40(encoded.span()).0)
+        } else {
+            Option::Some(keccak256_word(encoded.span()))
+        }
+    }
+
+    /// Encodes the signing preimage (`0x06 || RLP(elided_tx)`) for fork `F`.
+    pub fn signing_preimage<F: Rules>(self) -> Option<MemBuffer> {
+        let _ = F::FRAME_DEPENDENCIES
+        if F::SSZ_FRAME_TX { return Option::None }
+        encode_frame_tx_body<F>(self, elide_proof: true)
+    }
+
+    /// EIP-8141 at 70b153fe payload hash: `keccak256(0x06 || payload)` (proofs included).
+    pub fn payload_hash<F: Rules>(self) -> Option<u256> {
+        let encoded = self.encode<F>()?
         Option::Some(keccak256_word(encoded.span()))
     }
 
     /// First 32 signing bytes as a word, followed by the last eight bytes, big-endian.
     pub fn sig_hash_40<F: Rules>(self) -> Option<(u256, u64)> {
-        if !F::WIDE_SIGNING { return Option::None }
+        if !F::WIDE_SIGNING && !F::SHAKE_SIGNING { return Option::None }
         let encoded = encode_frame_tx_body<F>(self, elide_proof: true)?
-        Option::Some(keccak_wide::signing_hash(encoded.span()))
+        if F::SHAKE_SIGNING {
+            Option::Some(keccak_wide::shake256_40(encoded.span()))
+        } else {
+            Option::Some(keccak_wide::signing_hash(encoded.span()))
+        }
     }
 
     /// EIP-8141 witness hash: keccak256 of concatenated keccak256(proof) for each PROOF frame.
@@ -1133,12 +1239,16 @@ impl FrameTx {
         Option::Some(outer.finish_word())
     }
 
-    /// EIP-8141 transaction hash: `keccak256(0x06 || RLP([sig_hash, witness_hash]))`.
+    /// EIP-8141 transaction hash: `keccak256(0x06 || RLP([sig_hash, witness_hash]))` on legacy
+    /// pins, or `sig_hash` on EIP-8141 at 70b153fe.
     pub fn tx_hash<F: Rules>(self) -> Option<u256> {
         let _ = F::FRAME_DEPENDENCIES
         if F::SSZ_FRAME_TX {
             if !F::KEYED_NONCES && self.nonce_keys.len() != 0 { return Option::None }
             return frame_ssz::tx_hash(self)
+        }
+        if F::TX_HASH_IS_SIG_HASH {
+            return self.sig_hash<F>()
         }
         let sig = self.sig_hash<F>()?
         let wit = self.witness_hash_for<F>()?
@@ -1263,16 +1373,51 @@ pub fn frame_intrinsic_gas_for<F: Rules>(_ tx: FrameTx) -> Option<FrameIntrinsic
     var transfers: u128 = 0
     var standard_tokens: u128 = 0
     var content_bytes: u128 = 0
+    var floor_frame_gas: u128 = 0
     for i in 0..tx.frames.len() {
         let frame = ref tx.frames[i]
         if pays_transfer(tx, frame) { transfers += 1 }
         standard_tokens += frame_data_tokens<F>(frame)?
-        if !F::SSZ_FRAME_TX { content_bytes += frame_encoded_len(frame).downcast_unchecked() }
+        if !F::SSZ_FRAME_TX {
+            if F::FIXED_FRAME_FLOOR_70 {
+                // PR #12845 at c3fefb29: fixed 70-byte charge per frame plus frame data.
+                let data_len: u128 = frame.data.len().downcast_unchecked()
+                let proof_bytes: u128 = if frame.mode == FRAME_MODE_PROOF {
+                    let claim_len = proof_start<F>(frame.data.span())?
+                    (frame.data.len() - claim_len).downcast_unchecked()
+                } else { 0 }
+                let target = frame.resolve_target(sender: tx.sender)
+                let discounted = F::PROOF_FLOOR_48 && frame.mode == FRAME_MODE_PROOF
+                    && (target == SECP256K1_VERIFIER || target == LEANSPHINCS_VERIFIER)
+                if discounted {
+                    floor_frame_gas += FLOOR_GAS_PER_BYTE * (70 + data_len - proof_bytes)
+                        + PROOF_FLOOR_GAS_PER_BYTE * proof_bytes
+                } else {
+                    floor_frame_gas += FLOOR_GAS_PER_BYTE * (70 + data_len)
+                }
+            } else if F::PROOF_FLOOR_48 {
+                // EIP-8141 at 70b153fe: protocol verifier proof bytes priced at 48/byte.
+                let enc: u128 = frame_encoded_len(frame).downcast_unchecked()
+                let target = frame.resolve_target(sender: tx.sender)
+                let proof_bytes: u128 = if frame.mode == FRAME_MODE_PROOF
+                    && (target == SECP256K1_VERIFIER || target == LEANSPHINCS_VERIFIER)
+                {
+                    let claim_len = proof_start<F>(frame.data.span())?
+                    (frame.data.len() - claim_len).downcast_unchecked()
+                } else { 0 }
+                floor_frame_gas += FLOOR_GAS_PER_BYTE * (enc - proof_bytes)
+                    + PROOF_FLOOR_GAS_PER_BYTE * proof_bytes
+            } else {
+                content_bytes += frame_encoded_len(frame).downcast_unchecked()
+            }
+        }
     }
     if F::SSZ_FRAME_TX { content_bytes = frame_ssz::floor_bytes(tx)? }
     let count: u128 = tx.frames.len().downcast_unchecked()
-    var base = FRAME_TX_INTRINSIC_COST + FRAME_TX_PER_FRAME_COST * count + FRAME_TRANSFER_COST * transfers
-    var floor_base = FRAME_TX_INTRINSIC_COST
+    let intrinsic_cost: u128 = if F::FRAME_TX_INTRINSIC_9000 { FRAME_TX_INTRINSIC_COST_V2 } else { FRAME_TX_INTRINSIC_COST }
+    var base = intrinsic_cost + FRAME_TX_PER_FRAME_COST * count + FRAME_TRANSFER_COST * transfers
+    var floor_base = intrinsic_cost
+    var floor_extra = floor_frame_gas
     if F::KEYED_NONCES {
         let nonce_bytes = if F::SSZ_FRAME_TX {
             // EIP-8250 prices fixed-width keys and the sequence in big endian,
@@ -1291,7 +1436,12 @@ pub fn frame_intrinsic_gas_for<F: Rules>(_ tx: FrameTx) -> Option<FrameIntrinsic
             bytes
         } else { nonce_calldata(tx)? }
         standard_tokens += data_tokens(nonce_bytes.span())
-        content_bytes += nonce_bytes.len().downcast_unchecked()
+        let nonce_len: u128 = nonce_bytes.len().downcast_unchecked()
+        if F::PROOF_FLOOR_48 || F::FIXED_FRAME_FLOOR_70 {
+            floor_extra += FLOOR_GAS_PER_BYTE * nonce_len
+        } else {
+            content_bytes += nonce_len
+        }
         let key_count: u128 = tx.nonce_keys.len().downcast_unchecked()
         let keyed_access = KEYED_NONCE_ACCESS_COST * key_count
         base += keyed_access
@@ -1299,7 +1449,7 @@ pub fn frame_intrinsic_gas_for<F: Rules>(_ tx: FrameTx) -> Option<FrameIntrinsic
     }
     Option::Some(FrameIntrinsicGas {
         execution: base + STANDARD_TOKEN_COST * standard_tokens,
-        calldata_floor: floor_base + FLOOR_GAS_PER_BYTE * content_bytes,
+        calldata_floor: floor_base + floor_extra + FLOOR_GAS_PER_BYTE * content_bytes,
     })
 }
 
@@ -1375,6 +1525,7 @@ pub fn validate_frame_tx<F: Rules>(_ tx: FrameTx, chain_id: u256, _ config: Conf
         if F::VERIFY_ONLY_APPROVAL && frame.mode != FRAME_MODE_VERIFY && frame.has_approval_scope() {
             return Result::Err(INVALID_FRAME)
         }
+        if F::NO_NULL_TARGET && frame.target.is_none() { return Result::Err(INVALID_FRAME) }
         if F::SSZ_FRAME_TX && frame.target.is_some() && frame.target.unwrap_or(default: 0) == 0 {
             return Result::Err(INVALID_FRAME)
         }
@@ -1422,7 +1573,7 @@ pub fn validate_frame_tx<F: Rules>(_ tx: FrameTx, chain_id: u256, _ config: Conf
             seen_expiry = true
         }
     }
-    let signing = if F::WIDE_SIGNING {
+    let signing = if F::WIDE_SIGNING || F::SHAKE_SIGNING {
         tx.sig_hash_40<F>()
     } else {
         match tx.sig_hash<F>() {

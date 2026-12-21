@@ -267,7 +267,10 @@ impl Config {
             Fork::HegotaDevnet0 => Self::hegota_devnet_0(),
             Fork::BogotaEip8298 => Self::bogota_eip8298(),
             Fork::BogotaProvisional => Self::bogota_provisional(),
-            Fork::Pr12930 | Fork::Pr12907 | Fork::Pr12907And12930 | Fork::Pq40 | Fork::Pr12845 | Fork::Pr12845Keyed | Fork::Pq40Keyed | Fork::HegotaV010 | Fork::BogotaFrames => {
+            Fork::Pr12930 | Fork::Pr12907 | Fork::Pr12907And12930 | Fork::Pq40 | Fork::Pr12845
+                | Fork::Pr12845Keyed | Fork::Pq40Keyed | Fork::HegotaV010 | Fork::BogotaFrames
+                | Fork::Bogota70b153fe | Fork::Bogota70b153fePr12932 | Fork::Bogota70b153fePr12907
+                | Fork::BogotaC3fefb29 => {
                 var config = Self::hegota_devnet_0()
                 config.fork = fork
                 config

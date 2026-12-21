@@ -53,6 +53,8 @@ pub enum ChangeKind {
     Contract { pub balance: u256, pub existed: bool },
     Storage { pub slot: u256, pub previous: u256, pub existed: bool },
     Transient { pub slot: u256, pub previous: u256 },
+    /// EIP-8565: vouch storage write (journaled like transient storage, persists across frames).
+    Vouch { pub slot: u256, pub previous: u256 },
     /// A new mark.
     Mark(Mark),
     /// A touch without a mark (EIP-161), for the few a transaction makes

@@ -2,7 +2,8 @@ use core::{MemBuffer, MemSpan, Option}
 use ingot::fork::{
     Eip4758At3dd83967, Eip7851At3e077bf4, Eip7906At7188434f, Eip8141At4ac9c0fd,
     Eip8151At78597b80, Eip8250At247fb3ff, Eip8253At0cc66cb8, Eip8272At5e32ce9a,
-    Eip8298At43032fdb, Eip8483At05c188b0, Fork, Pr12845At03f379c3, Pr12907At81110233, Pr12930AtF052d78b, Pr12931At3930777c, Pr12932AtEe55b436, Proposal,
+    Eip8298At43032fdb, Eip8483At05c188b0, Fork, Pr12845At03f379c3, Pr12907At81110233,
+    Pr12930AtF052d78b, Pr12931At3930777c, Pr12932AtEe55b436, Proposal,
 }
 use std::io::Display
 use std::text
@@ -13,19 +14,74 @@ const fn proposal<P: Proposal>() -> ProposalInfo {
     ProposalInfo { number: P::EIP, opcodes: P::OPCODES }
 }
 
-// The known revisions, in EIP number order for printing sets.
+// The known legacy revisions, in EIP number order for printing sets.
 const PROPOSALS: [ProposalInfo; 15] = [
     proposal<Eip4758At3dd83967>(), proposal<Eip7851At3e077bf4>(), proposal<Eip7906At7188434f>(),
     proposal<Eip8141At4ac9c0fd>(), proposal<Eip8151At78597b80>(), proposal<Eip8250At247fb3ff>(),
     proposal<Eip8253At0cc66cb8>(), proposal<Eip8272At5e32ce9a>(), proposal<Eip8298At43032fdb>(),
-    proposal<Eip8483At05c188b0>(), proposal<Pr12845At03f379c3>(), proposal<Pr12907At81110233>(), proposal<Pr12930AtF052d78b>(),
-    proposal<Pr12931At3930777c>(), proposal<Pr12932AtEe55b436>(),
+    proposal<Eip8483At05c188b0>(), proposal<Pr12845At03f379c3>(), proposal<Pr12907At81110233>(),
+    proposal<Pr12930AtF052d78b>(), proposal<Pr12931At3930777c>(), proposal<Pr12932AtEe55b436>(),
 ]
 
 const BUILT_PINS: [Fork; 10] = [
     Fork::HegotaDevnet0, Fork::BogotaEip8298, Fork::BogotaProvisional,
-    Fork::Pr12930, Fork::Pr12907, Fork::Pr12907And12930, Fork::Pq40, Fork::Pr12845, Fork::Pr12845Keyed, Fork::Pq40Keyed,
+    Fork::Pr12930, Fork::Pr12907, Fork::Pr12907And12930, Fork::Pq40, Fork::Pr12845,
+    Fork::Pr12845Keyed, Fork::Pq40Keyed,
 ]
+
+/// Resolved entry from the explicit combo table (`spec/evm-proposals.toml`).
+pub struct ResolvedCombo {
+    pub canonical: MemBuffer,
+    pub legacy: bool,
+    pub runnable_runtime: bool,
+    pub fork: Option<Fork>,
+}
+
+/// Machine-readable rejection reasons matching `spec/evm-proposals-vectors.toml`.
+pub struct ComboError {
+    pub reason: MemBuffer,
+    pub message: MemBuffer,
+}
+
+fn combo_err(_ reason: own MemBuffer, _ message: own MemBuffer) -> Result<ComboError, ResolvedCombo> {
+    Result::Err(ComboError { reason, message })
+}
+
+fn has_uppercase(_ name: MemSpan) -> bool {
+    for i in 0..name.len() {
+        let b = name[i]
+        if b >= b'A' && b <= b'Z' { return true }
+    }
+    false
+}
+
+fn is_digit(_ b: u8) -> bool { b >= b'0' && b <= b'9' }
+
+fn is_all_digits(_ s: MemSpan) -> bool {
+    if s.len() == 0 { return false }
+    for i in 0..s.len() {
+        if !is_digit(s[i]) { return false }
+    }
+    true
+}
+
+fn has_leading_zero_number(_ name: MemSpan) -> bool {
+    var i: usize = 0
+    while i < name.len() {
+        if name[i] == b'+' || name[i] == b'-' {
+            i += 1
+            let start = i
+            while i < name.len() && name[i] != b'+' && name[i] != b'-' { i += 1 }
+            let token = name.slice(offset: start, len: i - start)
+            if token.len() > 1 && token[0] == b'0' && is_all_digits(token) {
+                return true
+            }
+        } else {
+            i += 1
+        }
+    }
+    false
+}
 
 fn mask(_ fork: Fork) -> u256 {
     let ids = fork.eip_ids()
@@ -114,33 +170,191 @@ fn modifier(_ byte: u8) -> bool { byte == b'+' || byte == b'-' }
 
 /// Whether the name uses the Bogota proposal syntax or a named pin alias.
 pub fn is_bogota(_ name: MemSpan) -> bool {
-    if name == "bogota-frames" || name == "hegota-v0.1.0" || name == "hegota-devnet-0" || name == "bogota-eip8298" || name == "bogota-provisional" {
+    if name == "bogota-frames" || name == "hegota-v0.1.0" || name == "hegota-devnet-0"
+        || name == "bogota-eip8298" || name == "bogota-provisional"
+    {
         return true
     }
-    if !name.starts_with("bogota") && !name.starts_with("Bogota") { return false }
-    name.len() == 6 || modifier(name[6])
+    if !name.starts_with("bogota") { return false }
+    name.len() == 6 || name[6] == b'@' || modifier(name[6])
 }
 
-/// Select a compiled rule set. Signed EIP numbers edit the Bogota defaults.
-pub fn parse(_ name: MemSpan) -> Result<MemBuffer, Fork> {
-    if name == "osaka" || name == "Osaka" { return Result::Ok(Fork::Osaka) }
-    if name == "amsterdam" || name == "Amsterdam" { return Result::Ok(Fork::Amsterdam) }
-    // The EIP numbers match devnet-0. Only the explicit revision selects the new verifier.
-    if name == "hegota-v0.1.0" { return Result::Ok(Fork::HegotaV010) }
-    if name == "bogota-frames" { return Result::Ok(Fork::BogotaFrames) }
-    if name == "hegota-devnet-0" { return Result::Ok(Fork::HegotaDevnet0) }
-    if name == "bogota-eip8298" { return Result::Ok(Fork::BogotaEip8298) }
-    if name == "bogota-provisional" { return Result::Ok(Fork::BogotaProvisional) }
+/// Resolve a target string strictly against the explicit combo table in `spec/evm-proposals.toml`.
+pub fn parse_combo(_ name: MemSpan) -> Result<ComboError, ResolvedCombo> {
+    if has_uppercase(name) {
+        return combo_err(format!("case_mismatch"), format!("target must be lowercase: ", name))
+    }
+    if has_leading_zero_number(name) {
+        return combo_err(format!("leading_zero"), format!("leading zero in proposal number: ", name))
+    }
 
-    let defaults = mask(Fork::HegotaDevnet0)
-    if !is_bogota(name) {
-        if name.starts_with("osaka+") || name.starts_with("osaka-")
-            || name.starts_with("Osaka+") || name.starts_with("Osaka-")
-            || name.starts_with("amsterdam+") || name.starts_with("amsterdam-")
-            || name.starts_with("Amsterdam+") || name.starts_with("Amsterdam-") {
-            return Result::Err(format!("proposal edits require bogota; built: ", built_names(defaults, defaults)))
+    // --- Base forks ---
+    if name == "osaka" {
+        return Result::Ok(ResolvedCombo {
+            canonical: format!("osaka"), legacy: false, runnable_runtime: true, fork: Option::Some(Fork::Osaka),
+        })
+    }
+    if name == "amsterdam" {
+        return Result::Ok(ResolvedCombo {
+            canonical: format!("amsterdam"), legacy: false, runnable_runtime: true, fork: Option::Some(Fork::Amsterdam),
+        })
+    }
+
+    // --- Master targets (legacy = false) ---
+    if name == "bogota@70b153fe" || name == "bogota@latest" {
+        return Result::Ok(ResolvedCombo {
+            canonical: format!("bogota@70b153fe"), legacy: false, runnable_runtime: true,
+            fork: Option::Some(Fork::Bogota70b153fe),
+        })
+    }
+    if name == "bogota@70b153fe+12932" {
+        return Result::Ok(ResolvedCombo {
+            canonical: format!("bogota@70b153fe+12932"), legacy: false, runnable_runtime: true,
+            fork: Option::Some(Fork::Bogota70b153fePr12932),
+        })
+    }
+    if name == "bogota@70b153fe+12907" {
+        return Result::Ok(ResolvedCombo {
+            canonical: format!("bogota@70b153fe+12907"), legacy: false, runnable_runtime: true,
+            fork: Option::Some(Fork::Bogota70b153fePr12907),
+        })
+    }
+    if name == "bogota@c3fefb29" {
+        return Result::Ok(ResolvedCombo {
+            canonical: format!("bogota@c3fefb29"), legacy: false, runnable_runtime: true,
+            fork: Option::Some(Fork::BogotaC3fefb29),
+        })
+    }
+    if name.starts_with("bogota@70b153fe+") || name.starts_with("bogota@70b153fe-") {
+        if name == "bogota@70b153fe+12930" || name == "bogota@70b153fe+12931" {
+            return combo_err(
+                format!("merged_pr_on_master"),
+                format!(name, ": PR already merged into EIP-8141 at 17e50434e1fa956e166e6904da52d7d704b8ed87"),
+            )
         }
-        return Result::Err(format!("unknown fork ", name, "; built: osaka, amsterdam, ", built_names(defaults, defaults)))
+        return combo_err(
+            format!("not_in_table"),
+            format!("combination not in evm-proposals.toml: ", name),
+        )
+    }
+    if name.starts_with("bogota@latest+") || name.starts_with("bogota@latest-")
+        || name.starts_with("bogota@c3fefb29+") || name.starts_with("bogota@c3fefb29-")
+    {
+        return combo_err(
+            format!("not_in_table"),
+            format!("combination not in evm-proposals.toml: ", name),
+        )
+    }
+    if name.starts_with("bogota@") {
+        return combo_err(
+            format!("unknown_combo"),
+            format!("unknown master target ", name, "; known: bogota@70b153fe, bogota@latest, bogota@70b153fe+12932, bogota@70b153fe+12907, bogota@c3fefb29"),
+        )
+    }
+
+    // --- Legacy frozen runnable targets ---
+    if name == "bogota" || name == "hegota-devnet-0" || name == "bogota+8141" {
+        return Result::Ok(ResolvedCombo {
+            canonical: format!("bogota"), legacy: true, runnable_runtime: true,
+            fork: Option::Some(Fork::HegotaDevnet0),
+        })
+    }
+    if name == "hegota-v0.1.0" {
+        return Result::Ok(ResolvedCombo {
+            canonical: format!("hegota-v0.1.0"), legacy: true, runnable_runtime: true,
+            fork: Option::Some(Fork::HegotaV010),
+        })
+    }
+    if name == "bogota-frames" {
+        return Result::Ok(ResolvedCombo {
+            canonical: format!("bogota-frames"), legacy: true, runnable_runtime: true,
+            fork: Option::Some(Fork::BogotaFrames),
+        })
+    }
+    if name == "bogota-7851+8298" || name == "bogota+8298-7851" || name == "bogota-eip8298" {
+        return Result::Ok(ResolvedCombo {
+            canonical: format!("bogota-7851+8298"), legacy: true, runnable_runtime: true,
+            fork: Option::Some(Fork::BogotaEip8298),
+        })
+    }
+    if name == "bogota+4758+7906+8250+8253+8272" || name == "bogota-provisional"
+        || name == "bogota+8253+8272+7906+4758+8250"
+    {
+        return Result::Ok(ResolvedCombo {
+            canonical: format!("bogota+4758+7906+8250+8253+8272"), legacy: true, runnable_runtime: true,
+            fork: Option::Some(Fork::BogotaProvisional),
+        })
+    }
+    if name == "bogota+12930" {
+        return Result::Ok(ResolvedCombo {
+            canonical: format!("bogota+12930"), legacy: true, runnable_runtime: true,
+            fork: Option::Some(Fork::Pr12930),
+        })
+    }
+    if name == "bogota+12907" {
+        return Result::Ok(ResolvedCombo {
+            canonical: format!("bogota+12907"), legacy: true, runnable_runtime: true,
+            fork: Option::Some(Fork::Pr12907),
+        })
+    }
+    if name == "bogota+12907+12930" || name == "bogota+12930+12907" {
+        return Result::Ok(ResolvedCombo {
+            canonical: format!("bogota+12907+12930"), legacy: true, runnable_runtime: true,
+            fork: Option::Some(Fork::Pr12907And12930),
+        })
+    }
+    if name == "bogota+12930+12931+12932" || name == "bogota+12932+12930+12931"
+        || name == "bogota+12930+12932+12931" || name == "bogota+12931+12932+12930"
+    {
+        return Result::Ok(ResolvedCombo {
+            canonical: format!("bogota+12930+12931+12932"), legacy: true, runnable_runtime: true,
+            fork: Option::Some(Fork::Pq40),
+        })
+    }
+    if name == "bogota+12845" {
+        return Result::Ok(ResolvedCombo {
+            canonical: format!("bogota+12845"), legacy: true, runnable_runtime: true,
+            fork: Option::Some(Fork::Pr12845),
+        })
+    }
+    if name == "bogota+8250+12845" || name == "bogota+12845+8250" {
+        return Result::Ok(ResolvedCombo {
+            canonical: format!("bogota+8250+12845"), legacy: true, runnable_runtime: true,
+            fork: Option::Some(Fork::Pr12845Keyed),
+        })
+    }
+    if name == "bogota+8250+12930+12931+12932" || name == "bogota+12930+12931+12932+8250" {
+        return Result::Ok(ResolvedCombo {
+            canonical: format!("bogota+8250+12930+12931+12932"), legacy: true, runnable_runtime: true,
+            fork: Option::Some(Fork::Pq40Keyed),
+        })
+    }
+
+    // --- Legacy compiler-only combos (not runnable in fevm CLI) ---
+    let defaults = mask(Fork::HegotaDevnet0)
+    if name == "bogota+7906" || name == "bogota+8250" || name == "bogota-7851"
+        || name == "bogota-8151" || name == "bogota-8483"
+        || name == "bogota+7906+12930" || name == "bogota+12907+12845"
+    {
+        return Result::Ok(ResolvedCombo {
+            canonical: format!(name), legacy: true, runnable_runtime: false, fork: Option::None,
+        })
+    }
+
+    // --- Diagnostic classification for rejected inputs ---
+    if name.starts_with("osaka+") || name.starts_with("osaka-")
+        || name.starts_with("amsterdam+") || name.starts_with("amsterdam-")
+    {
+        return combo_err(
+            format!("not_in_table"),
+            format!("proposal edits require bogota; built: ", built_names(defaults, defaults)),
+        )
+    }
+    if !is_bogota(name) {
+        return combo_err(
+            format!("unknown_combo"),
+            format!("unknown fork ", name, "; built: osaka, amsterdam, ", built_names(defaults, defaults)),
+        )
     }
 
     var set = defaults
@@ -151,18 +365,33 @@ pub fn parse(_ name: MemSpan) -> Result<MemBuffer, Fork> {
         let start = position
         while position < name.len() && !modifier(name[position]) { position += 1 }
         let digits = name.slice(offset: start, len: position - start)
+        if !is_all_digits(digits) {
+            return combo_err(
+                format!("unknown_combo"),
+                format!("expected an EIP number after + or - in ", name),
+            )
+        }
         let Option::Some(number) = text::parse_uint(digits) else {
-            return Result::Err(format!("expected an EIP number after + or - in ", name))
+            return combo_err(
+                format!("unknown_combo"),
+                format!("expected an EIP number after + or - in ", name),
+            )
         }
         let Option::Some(index) = proposal_index(number) else {
-            return Result::Err(format!("unknown EIP-", number, "; known: ", known_numbers()))
+            return combo_err(
+                format!("unknown_combo"),
+                format!("unknown EIP-", number, "; known: ", known_numbers()),
+            )
         }
         let bit: u256 = 1 << (index as u256)
         if add {
             set |= bit
         } else {
             if set & bit == 0 {
-                return Result::Err(format!("EIP-", number, " is not enabled in ", notation(set, defaults)))
+                return combo_err(
+                    format!("not_in_table"),
+                    format!("EIP-", number, " is not enabled in ", notation(set, defaults)),
+                )
             }
             set &= ~bit
         }
@@ -170,34 +399,55 @@ pub fn parse(_ name: MemSpan) -> Result<MemBuffer, Fork> {
 
     let frame_index = proposal_index(8141).unwrap()
     if set & (1 << (frame_index as u256)) == 0 {
-        for number in [7906 as u256, 12845, 12907, 12930] {
+        for number in [7906 as u256, 8250, 12845, 12907, 12930] {
             let index = proposal_index(number).unwrap()
             if set & (1 << (index as u256)) != 0 {
-                return Result::Err(format!(number, " requires EIP-8141"))
+                return combo_err(format!("legacy_missing_8141"), format!(number, " requires EIP-8141"))
             }
         }
     }
     let wide_signing = set & (1 << (proposal_index(12931).unwrap() as u256)) != 0
     let verifier_40 = set & (1 << (proposal_index(12932).unwrap() as u256)) != 0
     if wide_signing != verifier_40 {
-        return Result::Err(format!("12931 and 12932 must be enabled together"))
+        return combo_err(format!("not_in_table"), format!("12931 and 12932 must be enabled together"))
     }
     if wide_signing && set & (1 << (proposal_index(12930).unwrap() as u256)) == 0 {
-        return Result::Err(format!("12931 and 12932 require 12930"))
+        return combo_err(format!("not_in_table"), format!("12931 and 12932 require 12930"))
     }
     let ssz = set & (1 << (proposal_index(12845).unwrap() as u256)) != 0
     if ssz {
         for number in [12930 as u256, 12931, 12932] {
             if set & (1 << (proposal_index(number).unwrap() as u256)) != 0 {
-                return Result::Err(format!("12845 is incompatible with ", number, " at the pinned revisions"))
+                return combo_err(
+                    format!("not_in_table"),
+                    format!("12845 is incompatible with ", number, " at the pinned revisions"),
+                )
             }
         }
     }
-    check_opcodes(set, defaults)?
-    for pin in BUILT_PINS {
-        if set == mask(pin) { return Result::Ok(pin) }
+    if let Result::Err(message) = check_opcodes(set, defaults) {
+        return combo_err(format!("conflicting_opcodes"), message)
     }
-    Result::Err(format!("no built rule set for ", notation(set, defaults), "; built: ", built_names(defaults, set)))
+    combo_err(
+        format!("not_in_table"),
+        format!("no built rule set for ", notation(set, defaults), "; built: ", built_names(defaults, set)),
+    )
+}
+
+/// Select a compiled rule set strictly from the explicit combo table.
+pub fn parse(_ name: MemSpan) -> Result<MemBuffer, Fork> {
+    match parse_combo(name) {
+        Result::Ok(combo) => match combo.fork {
+            Option::Some(fork) => Result::Ok(fork),
+            Option::None => {
+                let defaults = mask(Fork::HegotaDevnet0)
+                Result::Err(format!(
+                    "no built rule set for ", combo.canonical, "; built: ", built_names(defaults, defaults),
+                ))
+            },
+        },
+        Result::Err(err) => Result::Err(err.message),
+    }
 }
 
 #[test]
@@ -235,4 +485,64 @@ fn frame_activation_pin_selection_rejects_incompatible_revisions() {
     assert!(parse(format!("bogota+12930+12931").span()).unwrap_err() == "12931 and 12932 must be enabled together")
     assert!(parse(format!("bogota+12931+12932").span()).unwrap_err() == "12931 and 12932 require 12930")
     assert!(parse(format!("bogota+12930+12845").span()).unwrap_err() == "12845 is incompatible with 12930 at the pinned revisions")
+}
+
+#[test]
+fn evm_proposals_table_vectors() {
+    // Base forks.
+    let osaka = parse_combo(format!("osaka").span()).unwrap()
+    assert!(osaka.canonical == "osaka" && !osaka.legacy && osaka.runnable_runtime && osaka.fork.unwrap().wire_byte() == 0)
+    let amsterdam = parse_combo(format!("amsterdam").span()).unwrap()
+    assert!(amsterdam.canonical == "amsterdam" && !amsterdam.legacy && amsterdam.runnable_runtime && amsterdam.fork.unwrap().wire_byte() == 1)
+
+    // Master targets and alias.
+    let m = parse_combo(format!("bogota@70b153fe").span()).unwrap()
+    assert!(m.canonical == "bogota@70b153fe" && !m.legacy && m.runnable_runtime && m.fork.unwrap().wire_byte() == 25)
+    let latest = parse_combo(format!("bogota@latest").span()).unwrap()
+    assert!(latest.canonical == "bogota@70b153fe" && !latest.legacy && latest.runnable_runtime && latest.fork.unwrap().wire_byte() == 25)
+    let m12932 = parse_combo(format!("bogota@70b153fe+12932").span()).unwrap()
+    assert!(m12932.canonical == "bogota@70b153fe+12932" && !m12932.legacy && m12932.runnable_runtime && m12932.fork.unwrap().wire_byte() == 26)
+    let m12907 = parse_combo(format!("bogota@70b153fe+12907").span()).unwrap()
+    assert!(m12907.canonical == "bogota@70b153fe+12907" && !m12907.legacy && m12907.runnable_runtime && m12907.fork.unwrap().wire_byte() == 27)
+    let ssz = parse_combo(format!("bogota@c3fefb29").span()).unwrap()
+    assert!(ssz.canonical == "bogota@c3fefb29" && !ssz.legacy && ssz.runnable_runtime && ssz.fork.unwrap().wire_byte() == 28)
+
+    // Legacy alias canonicalization.
+    assert!(parse_combo(format!("bogota+8141").span()).unwrap().canonical == "bogota")
+    assert!(parse_combo(format!("hegota-devnet-0").span()).unwrap().canonical == "bogota")
+    assert!(parse_combo(format!("bogota+12932+12930+12931").span()).unwrap().canonical == "bogota+12930+12931+12932")
+    assert!(parse_combo(format!("bogota+12845+8250").span()).unwrap().canonical == "bogota+8250+12845")
+    assert!(parse_combo(format!("bogota+12930+12931+12932+8250").span()).unwrap().canonical == "bogota+8250+12930+12931+12932")
+    assert!(parse_combo(format!("bogota-provisional").span()).unwrap().canonical == "bogota+4758+7906+8250+8253+8272")
+    assert!(parse_combo(format!("bogota-frames").span()).unwrap().canonical == "bogota-frames")
+
+    // Legacy compiler-only combos: accepted by table, rejected by CLI parse.
+    for input in ["bogota+7906", "bogota+8250", "bogota-7851", "bogota-8151", "bogota-8483", "bogota+7906+12930", "bogota+12907+12845"] {
+        let c = parse_combo(format!(input).span()).unwrap()
+        assert!(c.legacy && !c.runnable_runtime && c.fork.is_none())
+        assert!(parse(format!(input).span()).is_err())
+    }
+
+    // Rejected inputs and category reasons.
+    assert!(parse_combo(format!("Bogota").span()).unwrap_err().reason == "case_mismatch")
+    assert!(parse_combo(format!("Osaka").span()).unwrap_err().reason == "case_mismatch")
+    assert!(parse_combo(format!("Amsterdam").span()).unwrap_err().reason == "case_mismatch")
+    assert!(parse_combo(format!("bogota+07906").span()).unwrap_err().reason == "leading_zero")
+    assert!(parse_combo(format!("bogota@70b153fe+12930").span()).unwrap_err().reason == "merged_pr_on_master")
+    assert!(parse_combo(format!("bogota@70b153fe+12931").span()).unwrap_err().reason == "merged_pr_on_master")
+    assert!(parse_combo(format!("bogota@70b153fe-7851").span()).unwrap_err().reason == "not_in_table")
+    assert!(parse_combo(format!("bogota@70b153fe-7851+8298").span()).unwrap_err().reason == "not_in_table")
+    assert!(parse_combo(format!("bogota@70b153fe+12845").span()).unwrap_err().reason == "not_in_table")
+    assert!(parse_combo(format!("bogota@70b153fe+12932+12845").span()).unwrap_err().reason == "not_in_table")
+    assert!(parse_combo(format!("bogota@latest+12932").span()).unwrap_err().reason == "not_in_table")
+    assert!(parse_combo(format!("bogota-8141+8250").span()).unwrap_err().reason == "legacy_missing_8141")
+    assert!(parse_combo(format!("bogota-8141+12930").span()).unwrap_err().reason == "legacy_missing_8141")
+    assert!(parse_combo(format!("bogota+7851+8298").span()).unwrap_err().reason == "conflicting_opcodes")
+    assert!(parse_combo(format!("bogota+8298").span()).unwrap_err().reason == "conflicting_opcodes")
+    assert!(parse_combo(format!("bogota+12930+12931").span()).unwrap_err().reason == "not_in_table")
+    assert!(parse_combo(format!("bogota+12931+12932").span()).unwrap_err().reason == "not_in_table")
+    assert!(parse_combo(format!("bogota+12930+12845").span()).unwrap_err().reason == "not_in_table")
+    assert!(parse_combo(format!("osaka+7906").span()).unwrap_err().reason == "not_in_table")
+    assert!(parse_combo(format!("bogota+unknown").span()).unwrap_err().reason == "unknown_combo")
+    assert!(parse_combo(format!("bogota@deadbeef").span()).unwrap_err().reason == "unknown_combo")
 }

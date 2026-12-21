@@ -2,8 +2,10 @@ use core::{MemVec, Result}
 use ingot::access::AccessRecorder
 use ingot::changes::BlockChanges
 use ingot::fork::{
-    Amsterdam, BogotaEip8298, BogotaProvisional, Fork, HegotaDevnet0, Osaka, Pq40,
-    Pr12845, Pr12845Keyed, Pq40Keyed, HegotaV010, BogotaFrames, Pr12907, Pr12907And12930, Pr12930, Rules, validate_proposals,
+    Amsterdam, Bogota70b153fe, Bogota70b153fePr12907, Bogota70b153fePr12932, BogotaC3fefb29,
+    BogotaEip8298, BogotaFrames, BogotaProvisional, Fork, HegotaDevnet0, HegotaV010, Osaka,
+    Pq40, Pq40Keyed, Pr12845, Pr12845Keyed, Pr12907, Pr12907And12930, Pr12930, Rules,
+    validate_proposals,
 }
 use ingot::frame::ProofVerifiers
 use ingot::processor::{Capacity, Receipt, TxRequest, Withdrawal, apply, bump_zero_nonce_accounts, checked, system_call, withdraw}
@@ -88,6 +90,10 @@ impl<S: StateSource> Evm<S> {
             Fork::Pq40Keyed => self.validate_with_rules<Pq40Keyed>(request, block),
             Fork::HegotaV010 => self.validate_with_rules<HegotaV010>(request, block),
             Fork::BogotaFrames => self.validate_with_rules<BogotaFrames>(request, block),
+            Fork::Bogota70b153fe => self.validate_with_rules<Bogota70b153fe>(request, block),
+            Fork::Bogota70b153fePr12932 => self.validate_with_rules<Bogota70b153fePr12932>(request, block),
+            Fork::Bogota70b153fePr12907 => self.validate_with_rules<Bogota70b153fePr12907>(request, block),
+            Fork::BogotaC3fefb29 => self.validate_with_rules<BogotaC3fefb29>(request, block),
         }
     }
 
@@ -144,6 +150,10 @@ impl<S: StateSource> Evm<S> {
             Fork::Pq40Keyed => self.apply_with_rules<Pq40Keyed>(request, block, available, mut tracer, commit),
             Fork::HegotaV010 => self.apply_with_rules<HegotaV010>(request, block, available, mut tracer, commit),
             Fork::BogotaFrames => self.apply_with_rules<BogotaFrames>(request, block, available, mut tracer, commit),
+            Fork::Bogota70b153fe => self.apply_with_rules<Bogota70b153fe>(request, block, available, mut tracer, commit),
+            Fork::Bogota70b153fePr12932 => self.apply_with_rules<Bogota70b153fePr12932>(request, block, available, mut tracer, commit),
+            Fork::Bogota70b153fePr12907 => self.apply_with_rules<Bogota70b153fePr12907>(request, block, available, mut tracer, commit),
+            Fork::BogotaC3fefb29 => self.apply_with_rules<BogotaC3fefb29>(request, block, available, mut tracer, commit),
         }
     }
 
@@ -195,6 +205,10 @@ impl<S: StateSource> Evm<S> {
             Fork::Pq40Keyed => system_call<Pq40Keyed>(mut self.tx, target, data, block, self.config),
             Fork::HegotaV010 => system_call<HegotaV010>(mut self.tx, target, data, block, self.config),
             Fork::BogotaFrames => system_call<BogotaFrames>(mut self.tx, target, data, block, self.config),
+            Fork::Bogota70b153fe => system_call<Bogota70b153fe>(mut self.tx, target, data, block, self.config),
+            Fork::Bogota70b153fePr12932 => system_call<Bogota70b153fePr12932>(mut self.tx, target, data, block, self.config),
+            Fork::Bogota70b153fePr12907 => system_call<Bogota70b153fePr12907>(mut self.tx, target, data, block, self.config),
+            Fork::BogotaC3fefb29 => system_call<BogotaC3fefb29>(mut self.tx, target, data, block, self.config),
         }
     }
 
@@ -214,6 +228,10 @@ impl<S: StateSource> Evm<S> {
             Fork::Pq40Keyed => withdraw<Pq40Keyed>(mut self.tx, withdrawals, self.config),
             Fork::HegotaV010 => withdraw<HegotaV010>(mut self.tx, withdrawals, self.config),
             Fork::BogotaFrames => withdraw<BogotaFrames>(mut self.tx, withdrawals, self.config),
+            Fork::Bogota70b153fe => withdraw<Bogota70b153fe>(mut self.tx, withdrawals, self.config),
+            Fork::Bogota70b153fePr12932 => withdraw<Bogota70b153fePr12932>(mut self.tx, withdrawals, self.config),
+            Fork::Bogota70b153fePr12907 => withdraw<Bogota70b153fePr12907>(mut self.tx, withdrawals, self.config),
+            Fork::BogotaC3fefb29 => withdraw<BogotaC3fefb29>(mut self.tx, withdrawals, self.config),
         }
     }
 
@@ -233,6 +251,10 @@ impl<S: StateSource> Evm<S> {
             Fork::Pq40Keyed => bump_zero_nonce_accounts<Pq40Keyed>(mut self.tx, accounts, self.config),
             Fork::HegotaV010 => bump_zero_nonce_accounts<HegotaV010>(mut self.tx, accounts, self.config),
             Fork::BogotaFrames => bump_zero_nonce_accounts<BogotaFrames>(mut self.tx, accounts, self.config),
+            Fork::Bogota70b153fe => bump_zero_nonce_accounts<Bogota70b153fe>(mut self.tx, accounts, self.config),
+            Fork::Bogota70b153fePr12932 => bump_zero_nonce_accounts<Bogota70b153fePr12932>(mut self.tx, accounts, self.config),
+            Fork::Bogota70b153fePr12907 => bump_zero_nonce_accounts<Bogota70b153fePr12907>(mut self.tx, accounts, self.config),
+            Fork::BogotaC3fefb29 => bump_zero_nonce_accounts<BogotaC3fefb29>(mut self.tx, accounts, self.config),
         }
     }
 }

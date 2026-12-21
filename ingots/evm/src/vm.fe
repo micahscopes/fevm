@@ -6,10 +6,16 @@ use ingot::state::{ECDSA_DISABLED_BIT, StorageKey, address_word, indicator}
 use swisstable::SwissTable
 use core::ops::{WrappingAdd, WrappingMul, WrappingSub}
 use ingot::constants::STACK_LIMIT
-use ingot::fork::{Amsterdam, BogotaEip8298, BogotaProvisional, Pr12907, Pr12907And12930, Pq40, Pr12845, Pr12845Keyed, Pq40Keyed, HegotaV010, BogotaFrames, Pr12930, Fork, HegotaDevnet0, Osaka, Rules, validate_proposals}
+use ingot::fork::{
+    Amsterdam, Bogota70b153fe, Bogota70b153fePr12907, Bogota70b153fePr12932, BogotaC3fefb29,
+    BogotaEip8298, BogotaFrames, BogotaProvisional, Fork, HegotaDevnet0, HegotaV010, Osaka,
+    Pq40, Pq40Keyed, Pr12845, Pr12845Keyed, Pr12907, Pr12907And12930, Pr12930, Rules,
+    validate_proposals,
+}
 use ingot::frame::{
     APPROVE_EXECUTION, APPROVE_NONE, APPROVE_PAYMENT, APPROVE_SCOPE_MASK, FRAME_MODE_ASSERT,
-    MAX_VARIABLE_CLAIM_LEN, MIN_VARIABLE_CLAIM_LEN, is_impure_opcode, is_system_contract, load_word_padded,
+    MAX_VARIABLE_CLAIM_LEN, MIN_VARIABLE_CLAIM_LEN, VOUCH_GAS, is_impure_opcode,
+    is_system_contract, load_word_padded,
 }
 use ingot::journal::{Journal, PendingCodeEntry}
 use ingot::source::StateSource
@@ -80,6 +86,8 @@ pub struct Buffers {
     // transaction (created_accounts); and the self-destructed ones among
     // those, which settlement deletes.
     pub(ingot) transient: SwissTable<StorageKey, u256>,
+    // EIP-8565: vouch storage (persists across frames, cleared at tx end).
+    pub(ingot) vouch: SwissTable<StorageKey, u256>,
     pub(ingot) marks: SwissTable<u256, u8>,
     pub(ingot) warm_storage: SwissTable<StorageKey, bool>,
     pub(ingot) originals: SwissTable<StorageKey, u256>,
@@ -101,6 +109,7 @@ impl Buffers {
             frames: MemVec::new(),
             journal: Journal::new(),
             transient: SwissTable<StorageKey, u256>::empty(),
+            vouch: SwissTable<StorageKey, u256>::empty(),
             marks: SwissTable<u256, u8>::empty(),
             warm_storage: SwissTable<StorageKey, bool>::empty(),
             originals: SwissTable<StorageKey, u256>::empty(),
@@ -148,6 +157,8 @@ pub struct Vm {
     // EIP-8141 pure context (PROOF frame contract verifier) and EIP-8298 creation frame flag.
     pure: bool,
     creates: bool,
+    // EIP-7851 at 70b153fe: true in initcode and frames reached via DELEGATECALL/CALLCODE from it.
+    creating: bool,
     // EIP-8298: the frame was entered by DELEGATECALL or CALLCODE.
     delegated: bool,
 }
@@ -179,6 +190,7 @@ impl Vm {
             blob_count: 0,
             pure: false,
             creates: false,
+            creating: false,
             delegated: false,
         }
     }
@@ -689,6 +701,20 @@ impl Vm {
         }
     }
 
+    // EIP-8565: VOUCH (0xa5). Pops key then value, charges VOUCH_GAS (100),
+    // halts in static context, writes persistent cross-frame vouch storage.
+    fn vouch<S: StateSource>(mut self, _ state: mut Transaction<S>) {
+        if state.is_static() {
+            self.fault(ERR_STATIC_WRITE)
+            return
+        }
+        if !self.holds(2) { return }
+        let key = self.take()
+        let value = self.take()
+        if !self.charge(VOUCH_GAS as u128) { return }
+        self.fault(state.vouch_store(address: self.call.address, slot: key, value))
+    }
+
     fn tstore<S: StateSource>(mut self, _ state: mut Transaction<S>) {
         if state.is_static() {
             self.fault(ERR_STATIC_WRITE)
@@ -844,7 +870,9 @@ impl Vm {
         if !self.ok() { return }
         self.fault(state.load_code(current))
         if !self.ok() { return }
-        let Option::Some(raw_word) = indicator(state.code(current)) else {
+        let raw_opt = indicator(state.code(current))
+        let in_initcode = F::SETSELFDELEGATE_INITCODE && self.creating
+        if raw_opt.is_none() && !in_initcode {
             self.fault(ERR_SELF_DELEGATE_WITHOUT_DELEGATION)
             return
         }
@@ -853,9 +881,12 @@ impl Vm {
             self.fault(ERR_SELF_DELEGATE_ZERO_ADDRESS)
             return
         }
-        let next_word = delegate | ECDSA_DISABLED_BIT
-        let prior_word = state.pending_delegation_word(current).unwrap_or(default: raw_word)
-        if next_word != prior_word && !self.charge(F::SETSELFDELEGATE_WRITE_GAS as u128) { return }
+        if !in_initcode {
+            let raw_word = raw_opt.unwrap()
+            let next_word = delegate | ECDSA_DISABLED_BIT
+            let prior_word = state.pending_delegation_word(current).unwrap_or(default: raw_word)
+            if next_word != prior_word && !self.charge(F::SETSELFDELEGATE_WRITE_GAS as u128) { return }
+        }
         self.fault(state.set_pending_delegation(address: current, delegate))
         if self.ok() {
             self.output.clear()
@@ -1181,6 +1212,15 @@ impl Vm {
                     self.fault(ERR_IMPURE_INSTRUCTION)
                     break
                 }
+                // EIP-8141 at 70b153fe (c1574728): SELFDESTRUCT reverts in frame transactions
+                // before reading the stack or charging gas.
+                if F::BAN_FRAME_SELFDESTRUCT && op == 0xff && state.in_frame_tx() {
+                    self.output.clear()
+                    self.output_valid = true
+                    self.status = ERR_REVERT
+                    self.halted = true
+                    break
+                }
                 match op {
                     // The rest charge their base cost from the table and dispatch
                     // again; those that call out charge more through `self`.
@@ -1278,6 +1318,15 @@ impl Vm {
                             self.log((op - 0xa0).downcast_unchecked(), mut state)
                             gas = self.gas_remaining
                             if !self.ok() { break }
+                        },
+                        0xa5 => if F::VOUCH_OPCODE {
+                            self.gas_remaining = gas
+                            self.vouch(mut state)
+                            gas = self.gas_remaining
+                            if !self.ok() { break }
+                        } else {
+                            self.fault(ERR_INVALID_OPCODE)
+                            break
                         },
                         0xa7 => if F::SETCODEFROM {
                             self.gas_remaining = gas
@@ -1435,6 +1484,10 @@ impl Vm {
             Fork::Pq40Keyed => self.run_root<Pq40Keyed>(program, calldata, call, block, mut state, mut tracer, creates: false),
             Fork::HegotaV010 => self.run_root<HegotaV010>(program, calldata, call, block, mut state, mut tracer, creates: false),
             Fork::BogotaFrames => self.run_root<BogotaFrames>(program, calldata, call, block, mut state, mut tracer, creates: false),
+            Fork::Bogota70b153fe => self.run_root<Bogota70b153fe>(program, calldata, call, block, mut state, mut tracer, creates: false),
+            Fork::Bogota70b153fePr12932 => self.run_root<Bogota70b153fePr12932>(program, calldata, call, block, mut state, mut tracer, creates: false),
+            Fork::Bogota70b153fePr12907 => self.run_root<Bogota70b153fePr12907>(program, calldata, call, block, mut state, mut tracer, creates: false),
+            Fork::BogotaC3fefb29 => self.run_root<BogotaC3fefb29>(program, calldata, call, block, mut state, mut tracer, creates: false),
         }
     }
 
@@ -1448,6 +1501,7 @@ impl Vm {
         validate_proposals<F>()
         self.adopt(mut state.buffers())
         self.creates = creates
+        self.creating = creates
         self.delegated = false
         if program.status != OK || calldata.status != OK {
             self.fault(if program.status != OK { program.status } else { calldata.status })

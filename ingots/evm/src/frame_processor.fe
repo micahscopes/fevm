@@ -11,8 +11,10 @@ use ingot::frame::{
     APPROVE_NONE,
     APPROVE_PAYMENT,
     APPROVE_SCOPE_MASK,
+    DEFAULT_ACCOUNT,
     ENTRY_POINT,
     FRAME_MODE_ASSERT,
+    FRAME_MODE_DEFAULT,
     FRAME_MODE_PROOF,
     FRAME_MODE_SENDER,
     FRAME_MODE_VERIFY,
@@ -25,14 +27,24 @@ use ingot::frame::{
     FrameReceiptHeader,
     FrameTx,
     FrameValidation,
+    KEY_SLOT,
     LEANSPHINCS_VERIFIER,
     MAX_FRAMES,
     MAX_NONCE_SEQ,
     NONCE_MANAGER,
+    SECP256K1_VERIFIER,
+    SET_DELEGATE_DATA_LENGTH,
+    SET_DELEGATE_DATA_LENGTH_V2,
+    SET_DELEGATE_SELECTOR,
+    SET_DELEGATE_SELECTOR_V2,
+    SET_KEY_MAX_LEN,
+    SET_KEY_MIN_LEN,
+    SET_KEY_SELECTOR,
+    VOUCH_DATA_LENGTH,
+    VOUCH_GAS,
+    VOUCH_SELECTOR,
     claim_word,
     proof_claim_layout,
-    SET_DELEGATE_DATA_LENGTH,
-    SET_DELEGATE_SELECTOR,
     frame_disbursement,
     frame_fees,
     is_protocol_verifier_for,
@@ -46,7 +58,7 @@ use ingot::gas::{AUTH_BASE, NEW_ACCOUNT, StateGas, account_access}
 use ingot::logs::LogBuffer
 use ingot::processor::{Capacity, Receipt, TxRequest}
 use ingot::source::StateSource
-use ingot::state::{ECDSA_DISABLED_BIT, address_word}
+use ingot::state::{DELEGATION_LEN, ECDSA_DISABLED_BIT, address_word, indicator}
 use ingot::status::{
     ERR_HOST_ALLOCATION,
     ERR_REVERT,
@@ -337,6 +349,423 @@ fn has_set_delegate_selector(_ data: MemSpan) -> bool {
         && data[3] == SET_DELEGATE_SELECTOR[3]
 }
 
+fn is_keyed_account<S: StateSource>(_ tx: Transaction<S>, _ address: u256) -> bool {
+    if tx.code_size(address) != DELEGATION_LEN { return false }
+    match indicator(tx.code(address)) {
+        Option::Some(word) => word == (DEFAULT_ACCOUNT | ECDSA_DISABLED_BIT),
+        Option::None => false,
+    }
+}
+
+fn runs_default_code<F: Rules, S: StateSource>(_ tx: Transaction<S>, _ target: u256) -> bool {
+    !tx.has_code(target) || (F::KEYED_ACCOUNTS && is_keyed_account(tx, target))
+}
+
+enum KeyCheck {
+    Proved,
+    NotProved,
+    BadKey,
+    OutOfGas,
+    Host(i32),
+}
+impl Copy for KeyCheck {}
+
+fn sload_key_slot<S: StateSource>(_ tx: mut Transaction<S>, account: u256, slot: u256,
+                                  gas: mut u64) -> Result<KeyCheck, u256> {
+    let access = tx.slot_access(address: account, slot)
+    let cost: u64 = if access.found { 100 } else { 2100 }
+    if gas < cost { return Result::Err(KeyCheck::OutOfGas) }
+    gas -= cost
+    if !access.value {
+        let warmed = tx.warm_slot(address: account, slot)
+        if warmed != OK { return Result::Err(KeyCheck::Host(warmed)) }
+    }
+    let loaded = tx.load_slot(address: account, slot)
+    if loaded != OK { return Result::Err(KeyCheck::Host(loaded)) }
+    Result::Ok(tx.storage_load(address: account, slot))
+}
+
+fn check_account_key<F: Rules, S: StateSource>(_ tx: mut Transaction<S>, account: u256,
+                                               gas: mut u64) -> KeyCheck {
+    if !is_keyed_account(tx, account) {
+        let Option::Some(var key_buf) = MemBuffer::try_new(32) else {
+            return KeyCheck::Host(ERR_HOST_ALLOCATION)
+        }
+        key_buf.write_word(offset: 0, value: address_word(account))
+        let proved = match tx.frame_context() {
+            Option::Some(ref ctx) => ctx.proves_key<F>(verifier: SECP256K1_VERIFIER, key: key_buf.span()),
+            Option::None => false,
+        }
+        return if proved { KeyCheck::Proved } else { KeyCheck::NotProved }
+    }
+    let w0 = match sload_key_slot(mut tx, account, slot: KEY_SLOT, mut gas) {
+        Result::Ok(v) => v,
+        Result::Err(err) => return err,
+    }
+    let w1 = match sload_key_slot(mut tx, account, slot: KEY_SLOT + 1, mut gas) {
+        Result::Ok(v) => v,
+        Result::Err(err) => return err,
+    }
+    let verifier = w0 >> 96
+    let k: usize = ((w0 >> 88) & 0xff).downcast_unchecked()
+    if k < 32 || k > 64 { return KeyCheck::BadKey }
+    let w2 = if k > 43 {
+        match sload_key_slot(mut tx, account, slot: KEY_SLOT + 2, mut gas) {
+            Result::Ok(v) => v,
+            Result::Err(err) => return err,
+        }
+    } else { 0 }
+    let Option::Some(var raw) = MemBuffer::try_new(96) else {
+        return KeyCheck::Host(ERR_HOST_ALLOCATION)
+    }
+    raw.write_word(offset: 0, value: w0)
+    raw.write_word(offset: 32, value: w1)
+    raw.write_word(offset: 64, value: w2)
+    let key = raw.slice(offset: 21, len: k)
+    let proved = match tx.frame_context() {
+        Option::Some(ref ctx) => ctx.proves_key<F>(verifier, key),
+        Option::None => false,
+    }
+    if proved { KeyCheck::Proved } else { KeyCheck::NotProved }
+}
+
+fn sstore_key_slot<F: Rules, S: StateSource>(_ tx: mut Transaction<S>, account: u256, slot: u256,
+                                             value: u256, gas: mut u64, state_gas: mut StateGas) -> Result<KeyCheck, ()> {
+    if gas <= 2300 { return Result::Err(KeyCheck::OutOfGas) }
+    let loaded = tx.load_slot(address: account, slot)
+    if loaded != OK { return Result::Err(KeyCheck::Host(loaded)) }
+    let charge = tx.storage_charge<F>(address: account, slot, value)
+    let warmed = tx.warm_slot(address: account, slot)
+    if warmed != OK { return Result::Err(KeyCheck::Host(warmed)) }
+    if gas < charge.gas { return Result::Err(KeyCheck::OutOfGas) }
+    gas -= charge.gas
+    if charge.state != 0 && !state_gas.charge(mut gas, charge.state) {
+        return Result::Err(KeyCheck::OutOfGas)
+    }
+    let current_frame = match tx.frame_context() {
+        Option::Some(ref ctx) => ctx.index,
+        Option::None => 0,
+    }
+    if charge.refill != 0 {
+        match tx.take_slot_owner(address: account, slot, current_frame) {
+            Result::Ok(owner) => {
+                if owner == current_frame {
+                    state_gas.refund(mut gas, charge.refill)
+                } else {
+                    let rs = tx.add_frame_refund(frame: owner, amount: charge.refill)
+                    if rs != OK { return Result::Err(KeyCheck::Host(rs)) }
+                }
+            },
+            Result::Err(err) => return Result::Err(KeyCheck::Host(err)),
+        }
+    }
+    if charge.state != 0 {
+        let ss = tx.set_slot_owner(address: account, slot, frame: current_frame)
+        if ss != OK { return Result::Err(KeyCheck::Host(ss)) }
+    }
+    let stored = tx.storage_store(address: account, slot, value)
+    if stored != OK { return Result::Err(KeyCheck::Host(stored)) }
+    tx.add_refund(charge.refund)
+    Result::Ok(())
+}
+
+// EIP-8141 at 70b153fe: default VERIFY code for empty or keyed accounts.
+fn run_default_verify_v2<F: Rules, S: StateSource>(
+    _ tx: mut Transaction<S>,
+    target: u256,
+    tx_sender: u256,
+    flags: u8,
+    data_len: usize,
+    max_cost: u256,
+    warm: bool,
+    access: u64,
+    budget: u64,
+    state_budget: u64,
+) -> Result<i32, FrameReceipt> {
+    let scope = flags & APPROVE_SCOPE_MASK
+    if scope == APPROVE_NONE || data_len != 0 {
+        return Result::Ok(failed_frame_receipt(access))
+    }
+    var gas = budget - access
+    let cp = tx.checkpoint(is_static: true)
+    let warm_status = tx.access_account(target, warm)
+    if warm_status != OK {
+        tx.revert(cp)
+        return Result::Err(warm_status)
+    }
+    match check_account_key<F>(mut tx, account: target, mut gas) {
+        KeyCheck::Proved => {},
+        KeyCheck::NotProved | KeyCheck::BadKey => {
+            tx.revert(cp)
+            return Result::Ok(failed_frame_receipt(budget - gas))
+        },
+        KeyCheck::OutOfGas => {
+            tx.revert(cp)
+            return Result::Ok(failed_frame_receipt(budget))
+        },
+        KeyCheck::Host(err) => {
+            tx.revert(cp)
+            return Result::Err(err)
+        },
+    }
+    let payment = scope & APPROVE_PAYMENT != APPROVE_NONE
+    let execution = scope & APPROVE_EXECUTION != APPROVE_NONE
+    let refused = (execution && (tx.sender_approved() || target != tx_sender))
+        || (payment && (tx.payer().is_some() || !(tx.sender_approved() || execution)
+            || tx.balance(target) < max_cost))
+    if refused {
+        tx.revert(cp)
+        return Result::Ok(failed_frame_receipt(budget - gas))
+    }
+    let approval = if payment {
+        match tx.frame_payment<F>(sender: tx_sender, state_budget) {
+            Result::Ok(Option::Some(approval)) => Option::Some(approval),
+            Result::Ok(Option::None) => {
+                tx.revert(cp)
+                return Result::Ok(failed_frame_receipt(budget))
+            },
+            Result::Err(err) => {
+                tx.revert(cp)
+                return Result::Err(err)
+            },
+        }
+    } else {
+        Option::None
+    }
+    var status = if execution { tx.set_sender_approved() } else { OK }
+    var state_charge: u64 = 0
+    if status == OK && let Option::Some(approval) = approval {
+        state_charge = approval.state_gas
+        status = tx.approve_payment_for_frame(approval, sender: tx_sender, payer: target, max_cost)
+    }
+    if status != OK {
+        tx.revert(cp)
+        return Result::Err(status)
+    }
+    tx.commit(cp)
+    Result::Ok(FrameReceipt {
+        status: FRAME_STATUS_SUCCESS,
+        execution_gas: budget - gas,
+        state_gas: state_charge,
+        logs: LogBuffer::new(),
+    })
+}
+
+// EIP-8141 at 70b153fe: default-code set-delegate (0x00), set-key (0x01), vouch (0x02).
+fn run_default_keyed_sender<F: Rules, S: StateSource>(
+    _ tx: mut Transaction<S>,
+    _ cp: own Checkpoint,
+    tx_sender: u256,
+    _ data: MemSpan,
+    budget: u64,
+    gas: u64,
+    state_budget: u64,
+    state_gas: StateGas,
+) -> Result<i32, FrameReceipt> {
+    var gas = gas
+    var state_gas = state_gas
+    if data.len() == 0 {
+        tx.commit(cp)
+        return Result::Ok(FrameReceipt {
+            status: FRAME_STATUS_SUCCESS,
+            execution_gas: budget - gas,
+            state_gas: state_budget - state_gas.reservoir,
+            logs: tx.take_logs(),
+        })
+    }
+    let selector = data[0]
+    if selector == SET_DELEGATE_SELECTOR_V2 {
+        if data.len() != SET_DELEGATE_DATA_LENGTH_V2 {
+            tx.revert(cp)
+            return Result::Ok(failed_frame_receipt(budget - gas))
+        }
+        var delegate: u256 = 0
+        for i in 1..SET_DELEGATE_DATA_LENGTH_V2 {
+            delegate = (delegate << 8) | data[i] as u256
+        }
+        if delegate == 0 || delegate == DEFAULT_ACCOUNT {
+            tx.revert(cp)
+            return Result::Ok(failed_frame_receipt(budget - gas))
+        }
+        match check_account_key<F>(mut tx, account: tx_sender, mut gas) {
+            KeyCheck::Proved => {},
+            KeyCheck::NotProved | KeyCheck::BadKey => {
+                tx.revert(cp)
+                return Result::Ok(failed_frame_receipt(budget - gas))
+            },
+            KeyCheck::OutOfGas => {
+                tx.revert(cp)
+                return Result::Ok(failed_frame_receipt(budget))
+            },
+            KeyCheck::Host(err) => {
+                tx.revert(cp)
+                return Result::Err(err)
+            },
+        }
+        if tx.is_empty(tx_sender) && !state_gas.charge(mut gas, NEW_ACCOUNT) {
+            tx.revert(cp)
+            return Result::Ok(failed_frame_receipt(budget))
+        }
+        if gas < F::SETSELFDELEGATE_WRITE_GAS {
+            tx.revert(cp)
+            return Result::Ok(failed_frame_receipt(budget))
+        }
+        gas -= F::SETSELFDELEGATE_WRITE_GAS
+        if tx.code_size(tx_sender) == 0 && !state_gas.charge(mut gas, AUTH_BASE) {
+            tx.revert(cp)
+            return Result::Ok(failed_frame_receipt(budget))
+        }
+        let written = tx.delegate_code(address: tx_sender, delegate: delegate | ECDSA_DISABLED_BIT)
+        if written != OK {
+            tx.revert(cp)
+            return Result::Err(written)
+        }
+        tx.commit(cp)
+        return Result::Ok(FrameReceipt {
+            status: FRAME_STATUS_SUCCESS,
+            execution_gas: budget - gas,
+            state_gas: state_budget - state_gas.reservoir,
+            logs: tx.take_logs(),
+        })
+    }
+    if selector == SET_KEY_SELECTOR {
+        if data.len() < SET_KEY_MIN_LEN || data.len() > SET_KEY_MAX_LEN {
+            tx.revert(cp)
+            return Result::Ok(failed_frame_receipt(budget - gas))
+        }
+        match check_account_key<F>(mut tx, account: tx_sender, mut gas) {
+            KeyCheck::Proved => {},
+            KeyCheck::NotProved | KeyCheck::BadKey => {
+                tx.revert(cp)
+                return Result::Ok(failed_frame_receipt(budget - gas))
+            },
+            KeyCheck::OutOfGas => {
+                tx.revert(cp)
+                return Result::Ok(failed_frame_receipt(budget))
+            },
+            KeyCheck::Host(err) => {
+                tx.revert(cp)
+                return Result::Err(err)
+            },
+        }
+        var new_verifier: u256 = 0
+        for i in 1..21 {
+            new_verifier = (new_verifier << 8) | data[i] as u256
+        }
+        let new_key = data.slice(offset: 21, len: data.len() - 21)
+        let new_proved = match tx.frame_context() {
+            Option::Some(ref ctx) => ctx.proves_key<F>(verifier: new_verifier, key: new_key),
+            Option::None => false,
+        }
+        if !new_proved {
+            tx.revert(cp)
+            return Result::Ok(failed_frame_receipt(budget - gas))
+        }
+        if tx.code_size(tx_sender) == 0 {
+            if tx.is_empty(tx_sender) && !state_gas.charge(mut gas, NEW_ACCOUNT) {
+                tx.revert(cp)
+                return Result::Ok(failed_frame_receipt(budget))
+            }
+            if gas < F::SETSELFDELEGATE_WRITE_GAS {
+                tx.revert(cp)
+                return Result::Ok(failed_frame_receipt(budget))
+            }
+            gas -= F::SETSELFDELEGATE_WRITE_GAS
+            if !state_gas.charge(mut gas, AUTH_BASE) {
+                tx.revert(cp)
+                return Result::Ok(failed_frame_receipt(budget))
+            }
+            let written = tx.delegate_code(address: tx_sender, delegate: DEFAULT_ACCOUNT | ECDSA_DISABLED_BIT)
+            if written != OK {
+                tx.revert(cp)
+                return Result::Err(written)
+            }
+        }
+        let k = new_key.len()
+        let Option::Some(var packed) = MemBuffer::try_new(96) else {
+            tx.revert(cp)
+            return Result::Err(ERR_HOST_ALLOCATION)
+        }
+        for i in 0..20 { packed[i] = data[1 + i] }
+        packed[20] = k.downcast_truncate()
+        for i in 0..k { packed[21 + i] = new_key[i] }
+        let word_count: usize = if k > 43 { 3 } else { 2 }
+        for w in 0..word_count {
+            let word = claim_word(packed.span(), w * 32)
+            match sstore_key_slot<F>(mut tx, account: tx_sender, slot: KEY_SLOT + w as u256,
+                                     value: word, mut gas, mut state_gas) {
+                Result::Ok(()) => {},
+                Result::Err(KeyCheck::OutOfGas) => {
+                    tx.revert(cp)
+                    return Result::Ok(failed_frame_receipt(budget))
+                },
+                Result::Err(KeyCheck::Host(err)) => {
+                    tx.revert(cp)
+                    return Result::Err(err)
+                },
+                Result::Err(_) => {
+                    tx.revert(cp)
+                    return Result::Ok(failed_frame_receipt(budget - gas))
+                },
+            }
+        }
+        tx.commit(cp)
+        return Result::Ok(FrameReceipt {
+            status: FRAME_STATUS_SUCCESS,
+            execution_gas: budget - gas,
+            state_gas: state_budget - state_gas.reservoir,
+            logs: tx.take_logs(),
+        })
+    }
+    if selector == VOUCH_SELECTOR {
+        if data.len() != VOUCH_DATA_LENGTH {
+            tx.revert(cp)
+            return Result::Ok(failed_frame_receipt(budget - gas))
+        }
+        match check_account_key<F>(mut tx, account: tx_sender, mut gas) {
+            KeyCheck::Proved => {},
+            KeyCheck::NotProved | KeyCheck::BadKey => {
+                tx.revert(cp)
+                return Result::Ok(failed_frame_receipt(budget - gas))
+            },
+            KeyCheck::OutOfGas => {
+                tx.revert(cp)
+                return Result::Ok(failed_frame_receipt(budget))
+            },
+            KeyCheck::Host(err) => {
+                tx.revert(cp)
+                return Result::Err(err)
+            },
+        }
+        if gas < VOUCH_GAS {
+            tx.revert(cp)
+            return Result::Ok(failed_frame_receipt(budget))
+        }
+        gas -= VOUCH_GAS
+        let key = claim_word(data, 1)
+        let value = claim_word(data, 33)
+        let vs = tx.vouch_store(address: tx_sender, slot: key, value)
+        if vs != OK {
+            tx.revert(cp)
+            return Result::Err(vs)
+        }
+        tx.commit(cp)
+        return Result::Ok(FrameReceipt {
+            status: FRAME_STATUS_SUCCESS,
+            execution_gas: budget - gas,
+            state_gas: state_budget - state_gas.reservoir,
+            logs: tx.take_logs(),
+        })
+    }
+    tx.commit(cp)
+    Result::Ok(FrameReceipt {
+        status: FRAME_STATUS_SUCCESS,
+        execution_gas: budget - gas,
+        state_gas: state_budget - state_gas.reservoir,
+        logs: tx.take_logs(),
+    })
+}
+
 // Runs EIP-8141 default-code set-delegate operation (3e077bf4) for a codeless tx.sender
 // in a SENDER frame whose data begins with SET_DELEGATE_SELECTOR (0xca5eb5e1).
 fn run_default_set_delegate<F: Rules, S: StateSource>(
@@ -454,10 +883,20 @@ pub(ingot) fn execute_frame<F: Rules, S: StateSource, T: Tracer>(
     if read_status != OK { return Result::Err(read_status) }
     let target_loaded = tx.load_account(target)
     if target_loaded != OK { return Result::Err(target_loaded) }
-    // Default VERIFY code when target has no code (and is neither precompile nor protocol verifier).
+    if F::KEYED_ACCOUNTS {
+        let code_loaded = tx.load_code(target)
+        if code_loaded != OK { return Result::Err(code_loaded) }
+    }
+    // Default VERIFY code when target has no code (or is a keyed account under 70b153fe),
+    // and is neither precompile nor protocol verifier.
     if mode == FRAME_MODE_VERIFY && !is_precompile(target) && !is_protocol_verifier_for<F>(target)
-        && !tx.has_code(target)
+        && runs_default_code<F>(tx, target)
     {
+        if F::KEYED_ACCOUNTS {
+            return run_default_verify_v2<F>(
+                mut tx, target, tx_sender, flags, data_len, max_cost, warm, access, budget, state_budget,
+            )
+        }
         return run_default_verify<F>(
             mut tx, target, tx_sender, flags, data_len, sig_hash, max_cost, warm, access, budget, state_budget,
         )
@@ -490,6 +929,26 @@ pub(ingot) fn execute_frame<F: Rules, S: StateSource, T: Tracer>(
     if value != 0 && tx.is_empty(target) && !state_gas.charge(mut gas, NEW_ACCOUNT) {
         tx.revert(cp)
         return Result::Ok(failed_frame_receipt(budget))
+    }
+    // EIP-8141 at 70b153fe: keyed accounts (0xef0101 || DEFAULT_ACCOUNT) execute default code
+    // natively without loading or accessing DEFAULT_ACCOUNT.
+    if F::KEYED_ACCOUNTS && !is_precompile(target) && !is_protocol_verifier_for<F>(target)
+        && runs_default_code<F>(tx, target)
+    {
+        if mode == FRAME_MODE_SENDER && target == tx_sender {
+            return run_default_keyed_sender<F>(
+                mut tx, cp, tx_sender, frame_data.bytes(), budget, gas, state_budget, state_gas,
+            )
+        }
+        if mode == FRAME_MODE_DEFAULT || mode == FRAME_MODE_SENDER {
+            tx.commit(cp)
+            return Result::Ok(FrameReceipt {
+                status: FRAME_STATUS_SUCCESS,
+                execution_gas: budget - gas,
+                state_gas: state_budget - state_gas.reservoir,
+                logs: tx.take_logs(),
+            })
+        }
     }
     // Entry charge 2: EIP-7702 delegation resolution (ignored at protocol verifiers).
     let delegate = if is_protocol_verifier_for<F>(target) {
@@ -547,7 +1006,7 @@ pub(ingot) fn execute_frame<F: Rules, S: StateSource, T: Tracer>(
         return Result::Ok(failed_frame_receipt(budget))
     }
     // EIP-8141 at 3e077bf4: default-code set-delegate operation for codeless tx.sender.
-    if F::SETSELFDELEGATE && mode == FRAME_MODE_SENDER && target == tx_sender
+    if !F::KEYED_ACCOUNTS && F::SETSELFDELEGATE && mode == FRAME_MODE_SENDER && target == tx_sender
         && delegate.is_none() && tx.code_size(target) == 0
         && has_set_delegate_selector(frame_data.bytes())
     {

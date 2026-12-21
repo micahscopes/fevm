@@ -1,12 +1,13 @@
 // EIPs PR #12931 uses the first five lanes of the Ethereum Keccak sponge.
 // The first four lanes are also the ordinary Keccak-256 output.
+// EIP-8141 at 70b153fe uses FIPS 202 SHAKE256 with a 40-byte output (domain byte 0x1f).
 use core::MemSpan
 use core::num::swap_bytes
 use keccak::permutation::permute
 
 const RATE: usize = 136
 
-pub(ingot) fn signing_hash(_ input: MemSpan) -> (u256, u64) {
+fn sponge_40(_ input: MemSpan, domain: u64) -> (u256, u64) {
     var state: [u64; 25] = [0; 25]
     var offset: usize = 0
     while input.len() - offset >= RATE {
@@ -20,7 +21,7 @@ pub(ingot) fn signing_hash(_ input: MemSpan) -> (u256, u64) {
     for i in 0..tail {
         state[i / 8] ^= (input[offset + i] as u64) << ((i % 8) * 8).downcast_unchecked()
     }
-    state[tail / 8] ^= (1 as u64) << ((tail % 8) * 8).downcast_unchecked()
+    state[tail / 8] ^= domain << ((tail % 8) * 8).downcast_unchecked()
     state[16] ^= 0x8000000000000000
     permute(mut state)
     let first = ((swap_bytes(state[0]) as u256) << 192)
@@ -28,4 +29,12 @@ pub(ingot) fn signing_hash(_ input: MemSpan) -> (u256, u64) {
         | ((swap_bytes(state[2]) as u256) << 64)
         | swap_bytes(state[3]) as u256
     (first, swap_bytes(state[4]))
+}
+
+pub(ingot) fn signing_hash(_ input: MemSpan) -> (u256, u64) {
+    sponge_40(input, domain: 0x01)
+}
+
+pub(ingot) fn shake256_40(_ input: MemSpan) -> (u256, u64) {
+    sponge_40(input, domain: 0x1f)
 }

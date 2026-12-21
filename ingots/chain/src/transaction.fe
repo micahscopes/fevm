@@ -3,7 +3,12 @@
 use core::{MemSpan, Option, Result}
 use core::num::leading_zeros
 use keccak::{Keccak256, keccak256_word}
-use fevm::{Authorization, BogotaEip8298, BogotaProvisional, Pr12907, Pr12907And12930, Pq40, Pr12845, Pr12845Keyed, Pq40Keyed, HegotaV010, BogotaFrames, Pr12930, Fork, FrameDecodeError, FrameTx, HegotaDevnet0, InputData, OK, Rules, TxEnv, TxRequest}
+use fevm::{
+    Authorization, Bogota70b153fe, Bogota70b153fePr12907, Bogota70b153fePr12932, BogotaC3fefb29,
+    BogotaEip8298, BogotaFrames, BogotaProvisional, Fork, FrameDecodeError, FrameTx,
+    HegotaDevnet0, HegotaV010, InputData, OK, Pq40, Pq40Keyed, Pr12845, Pr12845Keyed,
+    Pr12907, Pr12907And12930, Pr12930, Rules, TxEnv, TxRequest,
+}
 use fevm::address::{rlp_integer_len, update_rlp_integer}
 use fevm::processor::{TX_ACCESS_LIST, TX_BLOB, TX_FEE_MARKET, TX_FRAME, TX_LEGACY, TX_SET_CODE}
 use curves::secp256k1::N
@@ -60,6 +65,10 @@ pub fn decode_transaction_at(fork: Fork, _ bytes: MemSpan) -> Result<TxError, (T
             Fork::Pq40Keyed => decode_frame_transaction<Pq40Keyed>(bytes),
             Fork::HegotaV010 => decode_frame_transaction<HegotaV010>(bytes),
             Fork::BogotaFrames => decode_frame_transaction<BogotaFrames>(bytes),
+            Fork::Bogota70b153fe => decode_frame_transaction<Bogota70b153fe>(bytes),
+            Fork::Bogota70b153fePr12932 => decode_frame_transaction<Bogota70b153fePr12932>(bytes),
+            Fork::Bogota70b153fePr12907 => decode_frame_transaction<Bogota70b153fePr12907>(bytes),
+            Fork::BogotaC3fefb29 => decode_frame_transaction<BogotaC3fefb29>(bytes),
             _ => decode_frame_transaction<HegotaDevnet0>(bytes),
         }
     }

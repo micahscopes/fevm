@@ -34,7 +34,15 @@ const TRANSFER_TOPIC: u256 = 0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a1162
 // child retains its undo entries so a later parent revert still undoes it.
 // `transient_empty`: transient storage was empty at the checkpoint, so
 // reverting to it empties the table instead of undoing each write.
-pub struct Checkpoint { position: usize, depth: usize, was_static: bool, refund: i128, logs: u64, transient_empty: bool }
+pub struct Checkpoint {
+    position: usize,
+    depth: usize,
+    was_static: bool,
+    refund: i128,
+    logs: u64,
+    transient_empty: bool,
+    vouch_empty: bool,
+}
 
 // The nonce writes that approving payment will make, and their state gas.
 pub(ingot) struct FramePayment {
@@ -417,6 +425,7 @@ impl<S: StateSource> Transaction<S> {
         let checkpoint = Checkpoint {
             position: self.buffers.journal.len(), depth: self.depth, was_static: self.is_static, refund: self.refund,
             logs: self.logs.len(), transient_empty: self.buffers.transient.is_empty(),
+            vouch_empty: self.buffers.vouch.is_empty(),
         }
         self.is_static = self.is_static || is_static
         checkpoint
@@ -433,7 +442,8 @@ impl<S: StateSource> Transaction<S> {
     pub fn revert(mut self, _ checkpoint: own Checkpoint) {
         core::assert(self.depth == checkpoint.depth)
         if checkpoint.transient_empty { self.buffers.transient.clear() }
-        self.undo_to(checkpoint.position, transient: !checkpoint.transient_empty)
+        if checkpoint.vouch_empty { self.buffers.vouch.clear() }
+        self.undo_to(checkpoint.position, transient: !checkpoint.transient_empty, vouch: !checkpoint.vouch_empty)
         self.logs.truncate(checkpoint.logs)
         self.refund = checkpoint.refund
         self.depth -= 1
@@ -442,13 +452,14 @@ impl<S: StateSource> Transaction<S> {
         self.tx_diff_journal_len = 0
     }
 
-    // Undoes the journal's changes past `position`, latest first, but for
-    // transient storage's unless `transient`.
-    fn undo_to(mut self, _ position: usize, transient: bool) {
+    // Undoes the journal's changes past `position`, latest first, skipping
+    // transient/vouch storage entries when those tables were empty at entry.
+    fn undo_to(mut self, _ position: usize, transient: bool, vouch: bool) {
         while self.buffers.journal.len() > position {
             let change = self.buffers.journal.pop()
             let skip = match change.kind {
                 ChangeKind::Transient { .. } => !transient,
+                ChangeKind::Vouch { .. } => !vouch,
                 _ => false,
             }
             if !skip { self.undo(change) }
@@ -474,6 +485,7 @@ impl<S: StateSource> Transaction<S> {
             },
             ChangeKind::Storage { slot, previous, .. } => core::assert(self.state.storage_store(address, slot, previous)),
             ChangeKind::Transient { slot, previous } => core::assert(self.write_transient(address, slot, previous)),
+            ChangeKind::Vouch { slot, previous } => core::assert(self.write_vouch(address, slot, previous)),
             ChangeKind::Mark(mark) => core::assert(self.unmark(address, mark)),
             ChangeKind::WarmSlot { slot } => core::assert(self.buffers.warm_storage.remove(StorageKey { address, slot })),
             ChangeKind::Code { .. } => core::assert(self.state.set_code(address, code: empty) == OK),
@@ -675,6 +687,9 @@ impl<S: StateSource> Transaction<S> {
     pub fn transient_load(self, address: u256, slot: u256) -> u256 {
         self.buffers.transient.get(StorageKey { address: address_word(address), slot }).value
     }
+    pub fn vouch_load(self, address: u256, slot: u256) -> u256 {
+        self.buffers.vouch.get(StorageKey { address: address_word(address), slot }).value
+    }
     pub fn block_hash(self, _ number: u256) -> u256 { self.state.block_hash(number) }
 
     // The transient table holds no zeros.
@@ -685,6 +700,16 @@ impl<S: StateSource> Transaction<S> {
             return true
         }
         self.buffers.transient.try_insert(key, value)
+    }
+
+    // The vouch table holds no zeros (EIP-8565).
+    fn write_vouch(mut self, _ address: u256, _ slot: u256, _ value: u256) -> bool {
+        let key = StorageKey { address, slot }
+        if value == 0 {
+            let _ = self.buffers.vouch.remove(key)
+            return true
+        }
+        self.buffers.vouch.try_insert(key, value)
     }
 
     // Journals a balance or nonce write of `address`, an address word, which
@@ -835,6 +860,23 @@ impl<S: StateSource> Transaction<S> {
             core::mem::replace(mut stored, value)
         }
         self.journal(address, ChangeKind::Transient { slot, previous })
+    }
+
+    /// EIP-8565: write to vouch storage (persists across frames, cleared at tx end).
+    pub fn vouch_store(mut self, address: u256, slot: u256, value: u256) -> i32 {
+        if !self.writable() { return ERR_STATIC_WRITE }
+        let address = address_word(address)
+        let key = StorageKey { address, slot }
+        let previous = if value == 0 {
+            let Option::Some(previous) = self.buffers.vouch.take(key) else { return OK }
+            previous
+        } else {
+            let Option::Some(at) = self.buffers.vouch.try_find_or_insert(key) else { return ERR_HOST_ALLOCATION }
+            let stored = mut self.buffers.vouch.value_at(at)
+            if stored == value { return OK }
+            core::mem::replace(mut stored, value)
+        }
+        self.journal(address, ChangeKind::Vouch { slot, previous })
     }
 
     /// Notes a BAL read of `address` without warming it (e.g. SETCODEFROM delegate/current).
@@ -1327,6 +1369,24 @@ impl<S: StateSource> Transaction<S> {
         OK
     }
 
+    /// EIP-7851 at 70b153fe (870c91f2): deposits and clears a pending delegation indicator
+    /// recorded during initcode of `address`.
+    pub fn write_pending_delegation_of(mut self, _ address: u256) -> i32 {
+        let addr = address_word(address)
+        let lookup = self.buffers.pending_code.get(addr)
+        if !lookup.found { return OK }
+        let entry = lookup.value
+        let Option::Some(word) = indicator(
+            self.buffers.pending_code_bytes.slice(offset: entry.offset, len: entry.len),
+        ) else { return OK }
+        let _ = self.buffers.pending_code.remove(addr)
+        let status = self.journal(addr, ChangeKind::PendingCode {
+            had_previous: true, prev_offset: entry.offset, prev_len: entry.len, prev_hash: entry.hash,
+        })
+        if status != OK { return status }
+        self.delegate_code(address: addr, delegate: word)
+    }
+
     /// EIP-8298: writes and clears the pending code hash of `address` (at creation exit).
     pub fn write_pending_code_of(mut self, _ address: u256) -> i32 {
         let addr = address_word(address)
@@ -1422,7 +1482,7 @@ impl<S: StateSource> Transaction<S> {
             let touches_account = match change.kind {
                 ChangeKind::PendingCode { .. } | ChangeKind::FrameApprovedExecution
                     | ChangeKind::FrameApprovedPayer | ChangeKind::SlotOwner { .. }
-                    | ChangeKind::FrameRefund { .. } => false,
+                    | ChangeKind::FrameRefund { .. } | ChangeKind::Vouch { .. } => false,
                 _ => true,
             }
             if !touches_account { continue }
@@ -1500,11 +1560,12 @@ impl<S: StateSource> Transaction<S> {
     pub fn end(mut self, commit: bool) {
         core::assert(self.depth == 0)
         if !commit {
-            self.undo_to(0, transient: false)
+            self.undo_to(0, transient: false, vouch: false)
             self.logs.truncate(0)
         }
         self.buffers.journal.clear()
         self.buffers.transient.clear()
+        self.buffers.vouch.clear()
         self.buffers.marks.clear()
         self.buffers.warm_storage.clear()
         self.buffers.originals.clear()

@@ -384,7 +384,10 @@ impl<S: StateSource> Block<S> {
             access_list = block.evm.access().build()
             block.evm.access().stop()
             match access_list {
-                Option::Some(ref list) => if !list.fits(gas_limit: block.limit.gas) { block.fail(BlockError::AccessListTooLarge) },
+                Option::Some(ref list) => if !list.fits_with_system_items(
+                    gas_limit: block.limit.gas,
+                    system_items: block.evm.config().fork.bal_system_items(),
+                ) { block.fail(BlockError::AccessListTooLarge) },
                 Option::None => block.fail(BlockError::Host(ERR_HOST_ALLOCATION)),
             }
         }

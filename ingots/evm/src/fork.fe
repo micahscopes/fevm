@@ -4,7 +4,7 @@
 use core::Option
 use ingot::constants::MAX_U256
 use ingot::frame::{
-    EXPIRY_VERIFIER, FRAME_TX_TYPE, LEANSPHINCS_VERIFIER, NONCE_MANAGER, P256_VERIFIER,
+    DEFAULT_ACCOUNT, EXPIRY_VERIFIER, FRAME_TX_TYPE, LEANSPHINCS_VERIFIER, NONCE_MANAGER, P256_VERIFIER,
     RECENT_ROOT_ADDRESS, SECP256K1_VERIFIER,
 }
 
@@ -30,6 +30,14 @@ pub enum Fork {
     Pq40Keyed,
     HegotaV010,
     BogotaFrames,
+    // EIPs master snapshot at 70b153fe0fa9a472de8debaaa8e1b0cf83fc1c12.
+    Bogota70b153fe,
+    // Master 70b153fe plus pinned PR #12932 at 4cebdca7.
+    Bogota70b153fePr12932,
+    // Master 70b153fe plus PR #12907 at 81110233.
+    Bogota70b153fePr12907,
+    // PR #12845 snapshot base at c3fefb29.
+    BogotaC3fefb29,
 }
 
 impl Copy for Fork {}
@@ -49,6 +57,10 @@ const FORK_PR_12845_KEYED: u8 = 21
 const FORK_PQ40_KEYED: u8 = 22
 const FORK_HEGOTA_V010: u8 = 23
 const FORK_BOGOTA_FRAMES: u8 = 24
+const FORK_BOGOTA_70B153FE: u8 = 25
+const FORK_BOGOTA_70B153FE_PR_12932: u8 = 26
+const FORK_BOGOTA_70B153FE_PR_12907: u8 = 27
+const FORK_BOGOTA_C3FEFB29: u8 = 28
 
 impl Fork {
     /// The selector stored in session requests and native test cases.
@@ -68,6 +80,10 @@ impl Fork {
             Fork::Pq40Keyed => FORK_PQ40_KEYED,
             Fork::HegotaV010 => FORK_HEGOTA_V010,
             Fork::BogotaFrames => FORK_BOGOTA_FRAMES,
+            Fork::Bogota70b153fe => FORK_BOGOTA_70B153FE,
+            Fork::Bogota70b153fePr12932 => FORK_BOGOTA_70B153FE_PR_12932,
+            Fork::Bogota70b153fePr12907 => FORK_BOGOTA_70B153FE_PR_12907,
+            Fork::BogotaC3fefb29 => FORK_BOGOTA_C3FEFB29,
         }
     }
 
@@ -88,6 +104,10 @@ impl Fork {
             FORK_PQ40_KEYED => Option::Some(Fork::Pq40Keyed),
             FORK_HEGOTA_V010 => Option::Some(Fork::HegotaV010),
             FORK_BOGOTA_FRAMES => Option::Some(Fork::BogotaFrames),
+            FORK_BOGOTA_70B153FE => Option::Some(Fork::Bogota70b153fe),
+            FORK_BOGOTA_70B153FE_PR_12932 => Option::Some(Fork::Bogota70b153fePr12932),
+            FORK_BOGOTA_70B153FE_PR_12907 => Option::Some(Fork::Bogota70b153fePr12907),
+            FORK_BOGOTA_C3FEFB29 => Option::Some(Fork::BogotaC3fefb29),
             _ => Option::None,
         }
     }
@@ -108,6 +128,10 @@ impl Fork {
             Fork::Pq40Keyed => Pq40Keyed::EIP_IDS,
             Fork::HegotaV010 => HegotaV010::EIP_IDS,
             Fork::BogotaFrames => BogotaFrames::EIP_IDS,
+            Fork::Bogota70b153fe => Bogota70b153fe::EIP_IDS,
+            Fork::Bogota70b153fePr12932 => Bogota70b153fePr12932::EIP_IDS,
+            Fork::Bogota70b153fePr12907 => Bogota70b153fePr12907::EIP_IDS,
+            Fork::BogotaC3fefb29 => BogotaC3fefb29::EIP_IDS,
         }
     }
 
@@ -129,6 +153,10 @@ impl Fork {
             Fork::Pq40Keyed => 2,
             Fork::HegotaV010 => 2,
             Fork::BogotaFrames => 2,
+            Fork::Bogota70b153fe => 2,
+            Fork::Bogota70b153fePr12932 => 2,
+            Fork::Bogota70b153fePr12907 => 2,
+            Fork::BogotaC3fefb29 => 2,
         }
     }
 
@@ -152,6 +180,10 @@ impl Fork {
             Fork::Pq40Keyed => proposal_settings<Pq40Keyed>(),
             Fork::HegotaV010 => proposal_settings<HegotaV010>(),
             Fork::BogotaFrames => proposal_settings<BogotaFrames>(),
+            Fork::Bogota70b153fe => proposal_settings<Bogota70b153fe>(),
+            Fork::Bogota70b153fePr12932 => proposal_settings<Bogota70b153fePr12932>(),
+            Fork::Bogota70b153fePr12907 => proposal_settings<Bogota70b153fePr12907>(),
+            Fork::BogotaC3fefb29 => proposal_settings<BogotaC3fefb29>(),
         }
     }
 
@@ -172,6 +204,9 @@ impl Fork {
 
     /// `Rules::ZERO_NONCE_STORAGE_UPGRADE` of this fork's rules.
     pub const fn zero_nonce_storage_upgrade(self) -> bool { self.proposal_settings().zero_nonce_storage_upgrade }
+
+    /// `Rules::BAL_SYSTEM_ITEMS` of this fork's rules (EIP-8483 at 70b153fe).
+    pub const fn bal_system_items(self) -> u64 { self.proposal_settings().bal_system_items }
 }
 
 struct ProposalSettings {
@@ -181,6 +216,7 @@ struct ProposalSettings {
     pq_validator_registration_address: u256,
     pq_builder_registration_address: u256,
     zero_nonce_storage_upgrade: bool,
+    bal_system_items: u64,
 }
 
 const fn proposal_settings<R: Rules>() -> ProposalSettings {
@@ -191,6 +227,7 @@ const fn proposal_settings<R: Rules>() -> ProposalSettings {
         pq_validator_registration_address: R::PQ_VALIDATOR_REGISTRATION_ADDRESS,
         pq_builder_registration_address: R::PQ_BUILDER_REGISTRATION_ADDRESS,
         zero_nonce_storage_upgrade: R::ZERO_NONCE_STORAGE_UPGRADE,
+        bal_system_items: R::BAL_SYSTEM_ITEMS,
     }
 }
 
@@ -253,13 +290,37 @@ pub trait Rules {
     const PQ40_VERIFIER: bool = false
     const VERIFY_ONLY_APPROVAL: bool = false
     const MODERN_FRAME_VERIFIERS: bool = false
+    // EIP-8141 at 70b153fe and PR #12845 at c3fefb29 rules.
+    const SHAKE_SIGNING: bool = false
+    const ELIDED_PROOF_FLAG: bool = false
+    const TX_HASH_IS_SIG_HASH: bool = false
+    const DROP_TXPARAM_SIG_HASH: bool = false
+    const PROOF_FLOOR_48: bool = false
+    const FRAME_TX_INTRINSIC_9000: bool = false
+    const BAN_FRAME_SELFDESTRUCT: bool = false
+    const KEYED_ACCOUNTS: bool = false
+    // EIP-7851 at 70b153fe: allow SETSELFDELEGATE in initcode (870c91f2).
+    const SETSELFDELEGATE_INITCODE: bool = false
+    // EIP-8151 at 70b153fe: transient-storage vouching removed (moved to EIP-8565).
+    const ECRECOVER_NO_TRANSIENT_VOUCH: bool = false
+    // EIP-8565 at 70b153fe: VOUCH opcode (0xa5) and cross-frame vouch storage.
+    const VOUCH_OPCODE: bool = false
+    // EIP-8483 at 70b153fe: fixed BAL system-item allowance (12000).
+    const BAL_SYSTEM_ITEMS: u64 = 0
+    // PR #12845 at c3fefb29: RLP on wire with SHAKE256/320 SSZ tree hashes (deferred),
+    // no ELIDED_FLAG, no null targets, fixed 70-byte frame floor charge.
+    const NO_NULL_TARGET: bool = false
+    const FIXED_FRAME_FLOOR_70: bool = false
     const FRAME_DEPENDENCIES: u8 =
         1 / (if (!Self::FRAME_TX || Self::STATE_GAS)
-            && Self::WIDE_SIGNING == Self::PQ40_VERIFIER
+            && (!Self::PQ40_VERIFIER || Self::WIDE_SIGNING || Self::SHAKE_SIGNING)
+            && (!Self::WIDE_SIGNING || Self::PQ40_VERIFIER)
             && (!Self::WIDE_SIGNING || Self::VARIABLE_CLAIMS)
             && (!Self::SSZ_FRAME_TX || (Self::MODERN_FRAME_VERIFIERS && !Self::VARIABLE_CLAIMS))
             && (!Self::VARIABLE_CLAIMS || Self::MODERN_FRAME_VERIFIERS)
-            && (!(Self::TX_ASSERTIONS || Self::VERIFY_ONLY_APPROVAL) || Self::FRAME_TX) { 1 } else { 0 })
+            && (!Self::VOUCH_OPCODE || Self::RESTRICTED_ECRECOVER)
+            && (!Self::KEYED_ACCOUNTS || Self::FRAME_TX)
+            && (!(Self::TX_ASSERTIONS || Self::VERIFY_ONLY_APPROVAL || Self::KEYED_NONCES) || Self::FRAME_TX) { 1 } else { 0 })
     // EIP-8141: the length in bytes of a leanSPHINCS signature, which the verifier at 0x81a3
     // checks. The parameters of the scheme are not final.
     const LEANSPHINCS_SIGNATURE_LENGTH: usize = 0
@@ -316,6 +377,20 @@ pub trait Proposal {
     const PQ40_VERIFIER: bool = false
     const VERIFY_ONLY_APPROVAL: bool = false
     const MODERN_FRAME_VERIFIERS: bool = false
+    const SHAKE_SIGNING: bool = false
+    const ELIDED_PROOF_FLAG: bool = false
+    const TX_HASH_IS_SIG_HASH: bool = false
+    const DROP_TXPARAM_SIG_HASH: bool = false
+    const PROOF_FLOOR_48: bool = false
+    const FRAME_TX_INTRINSIC_9000: bool = false
+    const BAN_FRAME_SELFDESTRUCT: bool = false
+    const KEYED_ACCOUNTS: bool = false
+    const SETSELFDELEGATE_INITCODE: bool = false
+    const ECRECOVER_NO_TRANSIENT_VOUCH: bool = false
+    const VOUCH_OPCODE: bool = false
+    const BAL_SYSTEM_ITEMS: u64 = 0
+    const NO_NULL_TARGET: bool = false
+    const FIXED_FRAME_FLOOR_70: bool = false
     const LEANSPHINCS_SIGNATURE_LENGTH: usize = 0
     const LEANSPHINCS_VERIFICATION_GAS: u64 = 0
     const SETCODEFROM: bool = false
@@ -405,6 +480,21 @@ impl<P: Proposal, R: Rules> Rules for With<P, R> {
     const PQ40_VERIFIER: bool = P::PQ40_VERIFIER || R::PQ40_VERIFIER
     const VERIFY_ONLY_APPROVAL: bool = P::VERIFY_ONLY_APPROVAL || R::VERIFY_ONLY_APPROVAL
     const MODERN_FRAME_VERIFIERS: bool = P::MODERN_FRAME_VERIFIERS || R::MODERN_FRAME_VERIFIERS
+    const SHAKE_SIGNING: bool = P::SHAKE_SIGNING || R::SHAKE_SIGNING
+    const ELIDED_PROOF_FLAG: bool = P::ELIDED_PROOF_FLAG || R::ELIDED_PROOF_FLAG
+    const TX_HASH_IS_SIG_HASH: bool = P::TX_HASH_IS_SIG_HASH || R::TX_HASH_IS_SIG_HASH
+    const DROP_TXPARAM_SIG_HASH: bool = P::DROP_TXPARAM_SIG_HASH || R::DROP_TXPARAM_SIG_HASH
+    const PROOF_FLOOR_48: bool = P::PROOF_FLOOR_48 || R::PROOF_FLOOR_48
+    const FRAME_TX_INTRINSIC_9000: bool = P::FRAME_TX_INTRINSIC_9000 || R::FRAME_TX_INTRINSIC_9000
+    const BAN_FRAME_SELFDESTRUCT: bool = P::BAN_FRAME_SELFDESTRUCT || R::BAN_FRAME_SELFDESTRUCT
+    const KEYED_ACCOUNTS: bool = P::KEYED_ACCOUNTS || R::KEYED_ACCOUNTS
+    const SETSELFDELEGATE_INITCODE: bool = P::SETSELFDELEGATE_INITCODE || R::SETSELFDELEGATE_INITCODE
+    const ECRECOVER_NO_TRANSIENT_VOUCH: bool = P::ECRECOVER_NO_TRANSIENT_VOUCH || R::ECRECOVER_NO_TRANSIENT_VOUCH
+    const VOUCH_OPCODE: bool = P::VOUCH_OPCODE || R::VOUCH_OPCODE
+    const BAL_SYSTEM_ITEMS: u64 =
+        merge_value(P::BAL_SYSTEM_ITEMS as u256, R::BAL_SYSTEM_ITEMS as u256).downcast_truncate()
+    const NO_NULL_TARGET: bool = P::NO_NULL_TARGET || R::NO_NULL_TARGET
+    const FIXED_FRAME_FLOOR_70: bool = P::FIXED_FRAME_FLOOR_70 || R::FIXED_FRAME_FLOOR_70
     // The merged value is zero or equal to one of the inputs, so it fits their type.
     const LEANSPHINCS_SIGNATURE_LENGTH: usize = if Self::PQ40_VERIFIER { 6772 } else {
         merge_value(P::LEANSPHINCS_SIGNATURE_LENGTH as u256, R::LEANSPHINCS_SIGNATURE_LENGTH as u256).downcast_truncate()
@@ -455,6 +545,7 @@ pub(ingot) fn validate_proposals<R: Rules>() {
     let _ = R::SETSELFDELEGATE_WRITE_GAS
     let _ = R::PQ_VALIDATOR_REGISTRATION_ADDRESS
     let _ = R::PQ_BUILDER_REGISTRATION_ADDRESS
+    let _ = R::BAL_SYSTEM_ITEMS
 }
 
 /// EIP-8141 at 4ac9c0fd, Constants, Protocol Verifiers, Default Code, APPROVE and Introspection.
@@ -671,3 +762,158 @@ pub type BogotaProvisional =
     With<Eip4758At3dd83967,
     With<Eip8253At0cc66cb8,
     With<Eip8272At5e32ce9a, AmsterdamAt<{Fork::BogotaProvisional}>>>>>>>>>>
+
+// ---------------------------------------------------------------------------
+// EIPs master snapshot at 70b153fe0fa9a472de8debaaa8e1b0cf83fc1c12 and
+// PR #12845 snapshot base at c3fefb29439e41d6c278ed60683b688477a14c8b.
+// All legacy devnet-0 and December 16 types above remain frozen and unchanged.
+// ---------------------------------------------------------------------------
+
+/// EIP-8141 at 70b153fe: SHAKE256 40-byte signing hash, ELIDED_FLAG 0x40,
+/// tx_hash = sig_hash, variable-length claims, TXPARAM(0x08) removed,
+/// 48 gas/byte protocol verifier proof floor, intrinsic cost 9000,
+/// SELFDESTRUCT revert in frame transactions, keyed accounts and vouch op.
+pub struct Eip8141At70b153fe {}
+impl Proposal for Eip8141At70b153fe {
+    const EIP: u16 = 8141
+    const FRAME_TX: bool = true
+    const VARIABLE_CLAIMS: bool = true
+    const MODERN_FRAME_VERIFIERS: bool = true
+    const SHAKE_SIGNING: bool = true
+    const ELIDED_PROOF_FLAG: bool = true
+    const TX_HASH_IS_SIG_HASH: bool = true
+    const DROP_TXPARAM_SIG_HASH: bool = true
+    const PROOF_FLOOR_48: bool = true
+    const FRAME_TX_INTRINSIC_9000: bool = true
+    const BAN_FRAME_SELFDESTRUCT: bool = true
+    const KEYED_ACCOUNTS: bool = true
+    const LEANSPHINCS_SIGNATURE_LENGTH: usize = 5646
+    const LEANSPHINCS_VERIFICATION_GAS: u64 = 21200
+    const OPCODES: u256 = Eip8141At4ac9c0fd::OPCODES
+    const TRANSACTION_TYPES: u256 = Eip8141At4ac9c0fd::TRANSACTION_TYPES
+    const ADDRESSES: ClaimSet =
+        address_claims([SECP256K1_VERIFIER, LEANSPHINCS_VERIFIER, EXPIRY_VERIFIER, DEFAULT_ACCOUNT])
+}
+
+/// EIP-7851 at 70b153fe: SETSELFDELEGATE allowed in initcode (870c91f2).
+pub struct Eip7851At70b153fe {}
+impl Proposal for Eip7851At70b153fe {
+    const EIP: u16 = 7851
+    const SETSELFDELEGATE: bool = true
+    const SETSELFDELEGATE_INITCODE: bool = true
+    const SETSELFDELEGATE_ACCESS_GAS: u64 = 100
+    const SETSELFDELEGATE_WRITE_GAS: u64 = 9000
+    const OPCODES: u256 = 1 << 0xa7
+}
+
+/// EIP-8151 at 70b153fe: ecRecover base gas 2800 (aa898f9d), transient-storage
+/// vouching removed and moved to EIP-8565 (70b153fe).
+pub struct Eip8151At70b153fe {}
+impl Proposal for Eip8151At70b153fe {
+    const EIP: u16 = 8151
+    const RESTRICTED_ECRECOVER: bool = true
+    const LOWER_ECRECOVER_BASE: bool = true
+    const ECRECOVER_NO_TRANSIENT_VOUCH: bool = true
+    const ADDRESSES: ClaimSet = address_claims([0x01])
+}
+
+/// EIP-8483 at 70b153fe: fixed predeploy addresses, standalone leanXMSS verifier
+/// address (0x0435CdB9...) and BAL_SYSTEM_ITEMS = 12000 (113fd339).
+pub struct Eip8483At70b153fe {}
+impl Proposal for Eip8483At70b153fe {
+    const EIP: u16 = 8483
+    const PQ_REGISTRATION_SYSTEM_CALLS: bool = true
+    const PQ_VALIDATOR_REGISTRATION_ADDRESS: u256 = 0x8874C93c00294137fc7f76089058d1cdf40A8483
+    const PQ_BUILDER_REGISTRATION_ADDRESS: u256 = 0xB02e5E352e1aBbD14eBB6968110CAc90270b8483
+    const BAL_SYSTEM_ITEMS: u64 = 12000
+    const REQUEST_TYPES: u256 = (1 << 0x05) | (1 << 0x06)
+    const ADDRESSES: ClaimSet = address_claims([
+        Self::PQ_VALIDATOR_REGISTRATION_ADDRESS,
+        Self::PQ_BUILDER_REGISTRATION_ADDRESS,
+        0x0435CdB9d078c10dD7bf49838f916C1A260c8483,
+    ])
+}
+
+/// EIP-8565 at 70b153fe: tentative VOUCH opcode (0xa5) and cross-frame vouch storage.
+pub struct Eip8565At70b153fe {}
+impl Proposal for Eip8565At70b153fe {
+    const EIP: u16 = 8565
+    const VOUCH_OPCODE: bool = true
+    const OPCODES: u256 = 1 << 0xa5
+}
+
+/// EIPs PR #12932 at 4cebdca7: 40-byte leanSPHINCS key and message, 6772-byte sig, 23500 gas.
+pub struct Pr12932At4cebdca7 {}
+impl Proposal for Pr12932At4cebdca7 {
+    const EIP: u16 = 12932
+    const PQ40_VERIFIER: bool = true
+}
+
+/// EIP-8141 at c3fefb29 (PR #12845 snapshot base, 2 commits behind 70b153fe:
+/// omits keyed accounts and EIP-8565 separation).
+pub struct Eip8141AtC3fefb29 {}
+impl Proposal for Eip8141AtC3fefb29 {
+    const EIP: u16 = 8141
+    const FRAME_TX: bool = true
+    const VARIABLE_CLAIMS: bool = true
+    const MODERN_FRAME_VERIFIERS: bool = true
+    const DROP_TXPARAM_SIG_HASH: bool = true
+    const PROOF_FLOOR_48: bool = true
+    const FRAME_TX_INTRINSIC_9000: bool = true
+    const BAN_FRAME_SELFDESTRUCT: bool = true
+    const LEANSPHINCS_SIGNATURE_LENGTH: usize = 5646
+    const LEANSPHINCS_VERIFICATION_GAS: u64 = 21200
+    const OPCODES: u256 = Eip8141At4ac9c0fd::OPCODES
+    const TRANSACTION_TYPES: u256 = Eip8141At4ac9c0fd::TRANSACTION_TYPES
+    const ADDRESSES: ClaimSet = address_claims([SECP256K1_VERIFIER, LEANSPHINCS_VERIFIER, EXPIRY_VERIFIER])
+}
+
+/// EIP-7851 at c3fefb29 (identical rules to 70b153fe).
+pub type Eip7851AtC3fefb29 = Eip7851At70b153fe
+
+/// EIP-8151 at c3fefb29: ecRecover base gas 2800, retains transient-storage vouching.
+pub struct Eip8151AtC3fefb29 {}
+impl Proposal for Eip8151AtC3fefb29 {
+    const EIP: u16 = 8151
+    const RESTRICTED_ECRECOVER: bool = true
+    const LOWER_ECRECOVER_BASE: bool = true
+    const ADDRESSES: ClaimSet = address_claims([0x01])
+}
+
+/// EIP-8483 at c3fefb29 (identical file state to 70b153fe).
+pub type Eip8483AtC3fefb29 = Eip8483At70b153fe
+
+/// EIPs PR #12845 at c3fefb29: RLP on wire, no ELIDED_FLAG, no null targets,
+/// fixed 70-byte frame floor charge. SHAKE256/320 SSZ tree hashing is deferred.
+pub struct Pr12845AtC3fefb29 {}
+impl Proposal for Pr12845AtC3fefb29 {
+    const EIP: u16 = 12845
+    const NO_NULL_TARGET: bool = true
+    const FIXED_FRAME_FLOOR_70: bool = true
+}
+
+type Master70b153feBase<const NAME: Fork> =
+    With<Eip8141At70b153fe,
+    With<Eip7851At70b153fe,
+    With<Eip8151At70b153fe,
+    With<Eip8483At70b153fe,
+    With<Eip8565At70b153fe, AmsterdamAt<NAME>>>>>>
+
+/// Canonical combo `bogota@70b153fe` (alias `bogota@latest`).
+pub type Bogota70b153fe = Master70b153feBase<{Fork::Bogota70b153fe}>
+
+/// Canonical combo `bogota@70b153fe+12932`.
+pub type Bogota70b153fePr12932 =
+    With<Pr12932At4cebdca7, Master70b153feBase<{Fork::Bogota70b153fePr12932}>>
+
+/// Canonical combo `bogota@70b153fe+12907`.
+pub type Bogota70b153fePr12907 =
+    With<Pr12907At81110233, Master70b153feBase<{Fork::Bogota70b153fePr12907}>>
+
+/// Canonical combo `bogota@c3fefb29`.
+pub type BogotaC3fefb29 =
+    With<Pr12845AtC3fefb29,
+    With<Eip8141AtC3fefb29,
+    With<Eip7851AtC3fefb29,
+    With<Eip8151AtC3fefb29,
+    With<Eip8483AtC3fefb29, AmsterdamAt<{Fork::BogotaC3fefb29}>>>>>>

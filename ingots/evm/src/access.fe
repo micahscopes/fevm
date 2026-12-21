@@ -82,6 +82,11 @@ pub struct BlockAccessList { pub rlp: MemBuffer, pub hash: u256, pub items: u64 
 impl BlockAccessList {
     /// Whether the list is within what a block of `gas_limit` may hold.
     pub fn fits(self, gas_limit: u64) -> bool { self.items <= gas_limit / ITEM_GAS }
+
+    /// Whether the list fits within `gas_limit / ITEM_GAS + system_items` (EIP-8483 at 70b153fe).
+    pub fn fits_with_system_items(self, gas_limit: u64, system_items: u64) -> bool {
+        self.items <= gas_limit / ITEM_GAS + system_items
+    }
 }
 
 /// Records what a block reads and changes, for its access list. Reads are
