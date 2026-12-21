@@ -306,7 +306,7 @@ fn master_vouch_opcode_and_ecrecover_replace_transient_vouch() {
     var world = ingot::state::WorldState::empty()
     core::assert(world.set_code(address: signer, code: [0x00 as u8]) == ingot::status::OK)
     var state = ingot::transaction::Transaction::new(
-        world, sender: 0x1000, destination: signer, coinbase: 0,
+        world, sender: 0x1000, destination: 0xaa, coinbase: 0,
         config: ingot::types::Config::of(Fork::Bogota70b153fe), buffers: ingot::vm::Buffers::new(),
     )
     core::assert(state.load_account(signer) == ingot::status::OK)
